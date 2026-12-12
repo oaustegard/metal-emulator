@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -199,7 +200,13 @@ def _cflags(flavour: str, defines: Optional[Mapping], include_dirs: Iterable, op
              "-Xclang", "-ffloat16-excess-precision=none",
              # MSL integers wrap; kernels punch through pointer casts (uchar* as uint*, half* as half4*)
              "-fwrapv", "-fno-strict-aliasing", "-fno-math-errno",
-             "-fno-color-diagnostics"]
+             "-fno-color-diagnostics",
+             # Metal compiles with fast math by default, which contracts a*b+c into fma
+             "-ffp-contract=fast"]
+    if platform.machine() in ("x86_64", "AMD64"):
+        # half conversions and fma inline instead of libcalls. Not -march=native:
+        # clang 18.1.3 crashes in codegen on half vector code with avx512fp16.
+        flags += ["-mf16c", "-mfma", "-mavx2"]
     if opt:
         flags.append(opt)
     if flavour == "checked":
