@@ -172,7 +172,7 @@
   }
  ],
  "meta": {
-  "mac_decides": "The Mac's Metal tanh returns NaN for arguments above about 45 (and 0.0 at 44), in both fast and safe math modes, so k_moe_gu's tanh(gate/beta) and tanh(up/lbeta) give NaN where |gate/6| or |up/4| is large; 54 of 128 checks come out NaN where the reference is finite (probe: tanh(44)=0, tanh(45..176)=NaN; tanh(-x) is correct). With the tanh arguments clamped to +-20 in a scratch copy of the kernel, all 128 checks pass, so the reference and the emulator agree and the Mac result reflects the device's tanh, not the kernel.",
+  "mac_decides": "The Mac's Metal tanh returns NaN for arguments above about 45 (and 0.0 at 44), in both fast and safe math modes, so k_moe_gu's tanh(gate/beta) and tanh(up/lbeta) give NaN where |gate/6| or |up/4| is large; 54 of 128 checks come out NaN where the reference is finite (probe: tanh(44)=0, tanh(45..176)=NaN; tanh(-x) is correct). With the tanh arguments clamped to +-20 in a scratch copy of the kernel, all 128 checks pass, so the Mac result reflects the device's tanh, not the kernel. The emulator reproduces this tanh (docs/DESIGN.md, Decisions): it then matches the Mac on all 11712 elements, NaN positions included, and differs from the NumPy reference at the same 54 checks.",
   "erisinky": {
    "repo": "https://github.com/djkz/erisinky",
    "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",

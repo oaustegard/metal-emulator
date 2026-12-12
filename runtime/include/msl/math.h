@@ -146,6 +146,13 @@ inline double sinpi_d(double x) {
     else if (r < -0.5) r = -1.0 - r;
     return __builtin_sin(3.14159265358979323846264338327950288 * r);
 }
+inline float tanh_apple_overflow(float a) {
+    const float e = __builtin_expf(2.0f * a);
+    if (__builtin_isinf(e)) return __builtin_nanf("");
+    const float r = 1.0f / (e + 1.0f);
+    if (r < 0x1p-126f) return 0.0f;
+    return __builtin_tanhf(a);
+}
 }  // namespace detail
 }  // namespace msl
 namespace metal {
@@ -178,7 +185,11 @@ MSL_FN1(sinh, __builtin_sinhf(a))
 MSL_FN1(sinpi, (float)::msl::detail::sinpi_d((double)a))
 MSL_FN1(sqrt, __builtin_elementwise_sqrt(a))
 MSL_FN1(tan, __builtin_tanf(a))
-MSL_FN1(tanh, __builtin_tanhf(a))
+// tanh: Apple GPUs evaluate tanh(x) for large positive x as (e^2x - 1) * rcp(e^2x + 1) with
+// flush-to-zero, measured on an M5 Max (validation/jobs/erisinky/erisinky_moe_gu.json meta):
+// tanh(44) = 0 (rcp result is subnormal, flushed), tanh(45..) = NaN (e^2x = inf, inf * 0).
+// Negative x is correct. Outside that overflow band the libm value is kept.
+MSL_FN1(tanh, (a > 40.0f ? ::msl::detail::tanh_apple_overflow(a) : __builtin_tanhf(a)))
 MSL_FN1(tanpi, (float)(::msl::detail::sinpi_d((double)a) / ::msl::detail::sinpi_d((double)a + 0.5)))
 MSL_FN1(trunc, __builtin_truncf(a))
 MSL_FN1(radians, a * 0.017453292519943295f)

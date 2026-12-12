@@ -481,3 +481,20 @@ def test_unattributable_pointer_keeps_the_documented_limit(far_lib):
     """A pointer built by integer arithmetic has no base the pass can name: only the redzone and guard page apply."""
     rep, b = _far(far_lib, "far_write_walk")
     assert not _oob(rep)            # DESIGN.md "Bounds": the limit
+
+
+# ---- Mac validation 2026-12-12: Apple's tanh overflows for large positive arguments
+
+def test_tanh_matches_the_m5_max_probe():
+    """M5 Max probe (erisinky_moe_gu mac_decides): tanh(44)=0, tanh(45..176)=NaN, negatives and
+    moderate positives correct."""
+    xs = np.array([0, 1e-5, 1, 10, 30, 40, 44, 45, 50, 80, 100, 176, -30, -50, -176, -1e-5],
+                  dtype=np.float32)
+    lib = _lib("tanh_overflow.metal")
+    x, y = host.Buffer.from_numpy(xs), host.Buffer.zeros(4 * len(xs))
+    lib.dispatch("tanh_k", threadgroups=(1, 1, 1), threadgroup=(len(xs), 1, 1), buffers={0: x, 1: y})
+    got = y.numpy(np.float32)
+    ok = ~((xs >= 44) & (xs < 45)) & (xs < 45)
+    np.testing.assert_allclose(got[ok], np.tanh(xs[ok].astype(np.float64)), rtol=1e-6, atol=0)
+    assert got[xs == 44].tolist() == [0.0]
+    assert np.isnan(got[xs >= 45]).all()

@@ -69,6 +69,15 @@ kernel.metal ──rewrite.py──▶ kernel.cpp ──clang++──▶ kernel.
   Metal's fused half multiply-add (`x*a+b` rounds once; `calib_alu_f16` matches
   the Mac bit for bit). A long half expression with several operations can
   differ from the GPU's per-operation rounding. `bfloat` is `__bf16`.
+- `tanh` reproduces an Apple GPU overflow: an M5 Max returns 0.0 for
+  `tanh(44)` and NaN for every argument from 45 up, in fast and safe math
+  alike, while negative arguments are correct. The emulator models this as
+  `(e^2x - 1) * rcp(e^2x + 1)` with flush to zero: when `e^2x` overflows to
+  inf the result is NaN, and when the reciprocal is subnormal the result is
+  0. Below that band it uses libm's `tanhf`. `erisinky_moe_gu` hits it, and
+  the emulator then matches the Mac on all 11,712 output elements, NaNs
+  included. Only those two probe points bound the band edges; `half`
+  arguments go through the same float path, which the Mac has not confirmed.
 - Unsuffixed floating literals become `float` (the rewriter appends `f`): MSL
   has no `double`.
 - Every thread of a threadgroup is a fiber with its own stack. A thread runs
