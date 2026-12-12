@@ -177,6 +177,9 @@ class Case:
     tg_mem: Dict[int, int] = field(default_factory=dict)
     inline: Tuple[int, ...] = (5,)      # buffers set as bytes (<= 4096), the rest are files
     note: str = ""
+    source: str = "erisinky/src/kernels.metal"   # job `source`, relative to the job file (batch cases: the batch unit)
+    fills: Dict[int, dict] = field(default_factory=dict)   # buffer -> gen_jobs `fill` spec (buffers[i] must equal generate(spec))
+    mac_decides: str = ""               # non-empty: the reference and the emulator may disagree on an edge; the Mac run decides
 
 
 NP_DT = {"f32": "<f4", "f16": "<f2", "i32": "<i4", "u32": "<u4"}
@@ -221,5 +224,12 @@ def run_case(lib, case: Case, checks=None, deterministic: bool = False) -> dict:
                        threadgroup_memory=case.tg_mem or None, checks=checks, deterministic=deterministic)
     wall = time.perf_counter() - t0
     cmp_ = [compare(o, bufs[o.buffer].tobytes()) for o in case.outs]
-    return {"seconds": wall, "ok_report": rep.ok, "diagnostics": summarize_diags(rep),
+    warm = []                                   # three more dispatches on fresh buffers: the first call pays one-time costs
+    for _ in range(3):
+        b2 = {i: host.Buffer.from_bytes(b) for i, b in case.buffers.items()}
+        t1 = time.perf_counter()
+        lib.dispatch(case.kernel, threadgroups=case.grid, threadgroup=case.tg, buffers=b2,
+                     threadgroup_memory=case.tg_mem or None, checks=checks, deterministic=deterministic)
+        warm.append(time.perf_counter() - t1)
+    return {"seconds": wall, "warm_seconds": min(warm), "ok_report": rep.ok, "diagnostics": summarize_diags(rep),
             "compare": cmp_, "counters": getattr(rep, "counters", None)}

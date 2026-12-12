@@ -1,74 +1,117 @@
-# erisinky decode path in the emulator
+# erisinky in the emulator: decode path and batched/prefill path
 
-erisinky commit `dd2149b24b5899e8d584d9caa929cca3d27bbc2c` (`src/kernels.metal`, the single-token decode kernels).
-Everything ran in the jail (`sh tools/erisinky/run_jailed.sh run_all.py [--flavour fast]`), seed-fixed inputs,
-NumPy float64 references written from the kernels' own dequant code and ggml's block layouts. `checked` runs have
-every check on; `fast` has none (and is a separate process: the runtime's kernel registry is process-global, so two
-modules in one process would shadow each other). Times are one dispatch on this container, first call after
-compile; use them as orders of magnitude.
+erisinky is a third-party Metal LLM inference engine (github.com/djkz/erisinky), pinned at commit
+`dd2149b24b5899e8d584d9caa929cca3d27bbc2c`. Its Rust host is `src/engine.rs` (single-token decode), `src/batch.rs`
+(batched decode, B > 1 sequences) and the prefill code in `engine.rs`; those files decide which kernel runs with
+which grid, threadgroup size and argument struct. This directory runs 39 of its kernel dispatches inside the jail
+(`scripts/jail.sh`: no network, user `nobody`, empty environment) against NumPy float64 references written from
+reading the kernels, and writes Mac jobs for the same inputs (`validation/jobs/erisinky/`).
 
-Geometry is what `engine.rs` dispatches (threadgroups x threads per group). Where a weight matrix is hundreds of
-megabytes the case dispatches a prefix of the grid (k_moe_gu x=4 of 288, k_moe_down 2 TGs of 576) over weights laid
-out so the touched rows are real; k_mv / k_embed use real row widths (K = 2304). Error columns: max |got - ref|, and
-|got - ref| / max(|ref|, 1% of max|ref|). `k_mv` with `epi=2` writes fp16, hence its 4e-4 relative error.
+    sh tools/erisinky/run_jailed.sh run_all.py --unit decode [--flavour fast]     # 23 decode cases, kernels.metal
+    sh tools/erisinky/run_jailed.sh run_all.py --unit batch  [--flavour fast]     # 16 batch/prefill cases, kernels+prefill+batch.metal
 
-| case | kernel | geometry | max abs err | max rel err | diagnostics (checked, all checks on) | verdict | checked ms | fast ms |
+`checked` runs have every check on; `fast` has none. They are separate processes (the runtime's kernel registry is
+per module, and two modules in one process shadow each other). The MPP / tensor / simdgroup_matrix headers exist
+(commit a0c6f4d), so the old workaround that blanked erisinky's tensor `#include` lines is gone: erisinky's files
+compile as they are.
+
+## Terms
+
+* **ggml block layouts / dequant**: the GGUF quantised weight formats (Q4_K 144 B per 256 weights, Q6_K 210 B, Q8_0 34 B per 32,
+  Q5_0 22 B, Q4_0 18 B, bf16). "Dequant" is the weight = scale x quant - offset rule; the references use the same rule as the kernel's
+  own code.
+* **MoE** (mixture of experts): per token the router picks 8 of 128 experts; each expert's **gate/up** matrix (2 x 1152 rows) is multiplied
+  by the token, `SiTU(gate) * up * routing weight` is the activation, the **down** matrix maps it back to 2304.
+* **epi**: `k_mv`'s epilogue selector (0 plain f32 store, 1 post-conv + residual, 2 half output). **post=1 router top-k**: `k_mv` also runs the
+  top-k expert selection in the last threadgroup to finish. **norm_w**: the RMSNorm weight offset in `k_ctrl_apply` (>= 0 = apply it).
+* **split combine**: `k_attn` split over several threadgroups per head, merged by the last one. **kdyn_off, pad**: `k_attn` arguments for
+  dynamic convolution taps and ring/padded layouts (the cases use static taps, pad 0).
+* **ring layout**: the recurrent post-conv state keeps 3 taps per sequence; position p overwrites tap `p % 3`.
+* **KV8**: `-DKV8=1` build with an int8 KV cache (not run here).
+* **tokens / B / T**: B sequences in a decode batch, T prompt tokens in prefill. **ragged**: a count that is not a multiple of the tile.
+* **Diagnostics column**: `kind/class/hazard space Lline xCOUNT`, grouped, e.g. `race/cross-threadgroup/RAW device L432 x29` = 29 reports of a
+  read-after-write race between threadgroups in device memory at kernel source line 432 (the earlier access is the line reported).
+* **Error columns**: max |got - ref|, and |got - ref| / max(|ref|, 1% of max|ref|). **Times**: the 4-vCPU Linux dev container, one dispatch;
+  "first" is the first call after compile (page faults, thread start-up), "warm" the best of three further calls. argmax1's fast first call
+  (22.5 ms) against 0.8 ms warm was that one-time cost, not the flavour.
+* **Mac decides**: the reference and the emulator may legitimately differ on an edge the emulator had to choose; the Mac run settles it.
+
+## Results
+
+Geometry is threadgroups x threads per group, as the Rust host dispatches it (weight matrices that are hundreds of MB run a prefix of the
+grid over real rows). The Mac's outputs will be compared with these references through `validation/jobs/erisinky/reference.json`
+(`metal-reference/1`: the NumPy values at each job's `check_indices`): `python3 validation/compare.py <mac results dir> validation/jobs/erisinky/reference.json`;
+emulator output against Mac: `compare.py out/emulator <mac results dir>`.
+
+### Decode path (`kernels.metal`, 23 cases)
+
+| case | kernel | geometry | max abs err | max rel err | diagnostics (checked, all checks on) | verdict | checked ms first / warm | fast ms first / warm |
 |---|---|---|---|---|---|---|---|---|
-| embed_q8_0 | k_embed | 2x1x1 TGs x 256 | 5.18e-07 | 1.8e-07 | none | correct, clean | 4.7 | 2.7 |
-| embed_q4_K | k_embed | 2x1x1 TGs x 256 | 5.58e-07 | 1.3e-07 | none | correct, clean | 4.1 | 1.3 |
-| mv_q4k | k_mv | 8x1x1 TGs x 128 | 6.75e-05 | 4.3e-06 | none | correct, clean | 12.7 | 1.8 |
-| mv_q6k | k_mv | 8x1x1 TGs x 128 | 3.02e-05 | 4.4e-06 | none | correct, clean | 13.7 | 3.8 |
-| mv_q8_0_half | k_mv | 8x1x1 TGs x 128 | 4.85e-02 | 4.4e-04 | none | correct, clean | 13.0 | 0.2 |
-| mv_bf16_postconv | k_mv | 8x1x1 TGs x 128 | 8.65e-07 | 8.0e-06 | none | correct, clean | 12.1 | 0.2 |
-| mv_q4k_router_topk | k_mv | 16x1x1 TGs x 128 | 5.26e-05 | 4.0e-06 | race/cross-threadgroup/RAW device L432 x30 | correct; emulator false positive (last-threadgroup-done fence idiom), xfail test_last_tg_idiom_reports_no_race | 59.5 | 0.7 |
-| topk_plain | k_topk | 1x1x1 TGs x 32 | 1.91e-08 | 8.1e-08 | none | correct, clean | 0.3 | 0.2 |
-| topk_trunc | k_topk | 1x1x1 TGs x 32 | 1.39e-08 | 5.4e-08 | none | correct, clean | 0.2 | 0.1 |
-| norm | k_norm | 3x2x1 TGs x 256 | 3.57e-06 | 2.9e-07 | none | correct, clean | 8.8 | 0.1 |
-| ctrl_down | k_ctrl_down | 32x2x1 TGs x 128 | 8.36e-07 | 8.1e-06 | none | correct, clean | 68.2 | 8.1 |
-| ctrl_apply | k_ctrl_apply | 72x2x1 TGs x 256 | 6.61e-07 | 2.8e-06 | race/cross-threadgroup/RAW device L514 x2272; race/cross-threadgroup/RAW device L517 x18176; race/cross-threadgroup/WAW device L514 x2272 | correct; emulator false positive (last-threadgroup-done fence idiom), xfail test_last_tg_idiom_reports_no_race | 142.9 | 19.5 |
-| mix | k_mix | 2x1x1 TGs x 768 | 1.03e-06 | 2.0e-05 | none | correct, clean | 20.5 | 6.1 |
-| attn | k_attn | 2x8x1 TGs x 128 | 3.19e-06 | 1.3e-05 | race/cross-threadgroup/RAW device L789 x3072; race/cross-threadgroup/RAW device L788 x9216 | correct; emulator false positive (last-threadgroup-done fence idiom), xfail test_last_tg_idiom_reports_no_race | 78.9 | 3.0 |
-| attn_combine | k_attn_combine | 24x1x1 TGs x 128 | 1.45e-07 | 1.5e-06 | none | correct, clean | 7.7 | 4.8 |
-| moe_gu | k_moe_gu | 4x8x1 TGs x 128 | 1.37e-04 | 1.6e-05 | none | correct, clean | 23.4 | 0.6 |
-| moe_down_q8_0 | k_moe_down | 2x1x1 TGs x 64 | 1.26e-05 | 1.4e-06 | none | correct, clean | 2.1 | 0.2 |
-| moe_down_q5_0 | k_moe_down | 2x1x1 TGs x 64 | 1.11e-06 | 3.1e-06 | none | correct, clean | 1.6 | 0.1 |
-| argmax1 | k_argmax1 | 4x1x1 TGs x 1024 | 0.00e+00 | 0.0e+00 | none | correct, clean | 15.9 | 20.5 |
-| argmax2 | k_argmax2 | 1x1x1 TGs x 32 | 0.00e+00 | 0.0e+00 | none | correct, clean | 0.2 | 0.1 |
-| loopcd_hidden | k_loopcd_hidden | 9x1x1 TGs x 256 | 2.56e-07 | 4.1e-07 | none | correct, clean | 4.9 | 1.8 |
-| buf_copy_f32 | k_buf_copy_f32 | 6x1x1 TGs x 256 | 0.00e+00 | 0.0e+00 | none | correct, clean | 0.8 | 0.2 |
-| lmhead_q6k_dual | k_lmhead_q6k_dual_f32 | 8x1x1 TGs x 128 | 4.51e-05 | 2.3e-06 | none | correct, clean | 14.7 | 0.3 |
+| embed_q8_0 | k_embed | 2x1x1 TGs x 256 | 5.18e-07 | 1.8e-07 | none | correct, clean | 8.1 / 3.1 | 8.0 / 0.2 |
+| embed_q4_K | k_embed | 2x1x1 TGs x 256 | 5.58e-07 | 1.3e-07 | none | correct, clean | 3.5 / 3.7 | 0.3 / 0.2 |
+| mv_q4k | k_mv | 8x1x1 TGs x 128 | 6.75e-05 | 4.3e-06 | none | correct, clean | 8.8 / 8.2 | 0.5 / 0.3 |
+| mv_q6k | k_mv | 8x1x1 TGs x 128 | 3.02e-05 | 4.4e-06 | none | correct, clean | 11.6 / 11.6 | 0.3 / 0.2 |
+| mv_q8_0_half | k_mv | 8x1x1 TGs x 128 | 4.85e-02 | 4.4e-04 | none | correct, clean | 9.6 / 9.2 | 0.2 / 0.2 |
+| mv_bf16_postconv | k_mv | 8x1x1 TGs x 128 | 8.65e-07 | 8.0e-06 | none | correct, clean | 11.8 / 11.4 | 0.4 / 0.2 |
+| mv_q4k_router_topk | k_mv | 16x1x1 TGs x 128 | 5.26e-05 | 4.0e-06 | race/cross-threadgroup/RAW device L432 x29 | correct; emulator false positive (last-threadgroup-done idiom), xfail test_last_tg_multithread_reports_no_race | 45.9 / 40.5 | 2.0 / 0.5 |
+| topk_plain | k_topk | 1x1x1 TGs x 32 | 1.91e-08 | 8.1e-08 | none | correct, clean | 0.3 / 0.2 | 0.2 / 0.1 |
+| topk_trunc | k_topk | 1x1x1 TGs x 32 | 1.39e-08 | 5.4e-08 | none | correct, clean | 0.2 / 0.1 | 0.1 / 0.1 |
+| norm | k_norm | 3x2x1 TGs x 256 | 3.57e-06 | 2.9e-07 | none | correct, clean | 7.6 / 7.3 | 0.1 / 0.1 |
+| ctrl_down | k_ctrl_down | 32x2x1 TGs x 128 | 8.36e-07 | 8.1e-06 | none | correct, clean | 68.7 / 64.2 | 1.9 / 1.9 |
+| ctrl_apply | k_ctrl_apply | 72x2x1 TGs x 256 | 6.61e-07 | 2.8e-06 | race/cross-threadgroup/RAW device L514 x2263; race/cross-threadgroup/RAW device L517 x18105; race/cross-threadgroup/WAW device L514 x2263 | correct; emulator false positive (last-threadgroup-done idiom), xfail test_last_tg_multithread_reports_no_race | 83.0 / 82.2 | 9.3 / 7.8 |
+| mix | k_mix | 2x1x1 TGs x 768 | 1.03e-06 | 2.0e-05 | none | correct, clean | 17.5 / 8.2 | 11.8 / 2.4 |
+| attn | k_attn | 2x8x1 TGs x 128 | 3.19e-06 | 1.3e-05 | race/cross-threadgroup/RAW device L789 x3048; race/cross-threadgroup/RAW device L788 x9144 | correct; emulator false positive (last-threadgroup-done idiom), xfail test_last_tg_multithread_reports_no_race | 55.6 / 56.5 | 3.3 / 2.3 |
+| attn_combine | k_attn_combine | 24x1x1 TGs x 128 | 1.45e-07 | 1.5e-06 | none | correct, clean | 3.5 / 3.3 | 0.1 / 0.1 |
+| moe_gu | k_moe_gu | 4x8x1 TGs x 128 | 1.37e-04 | 1.6e-05 | none | correct, clean | 19.4 / 18.4 | 0.6 / 0.5 |
+| moe_down_q8_0 | k_moe_down | 2x1x1 TGs x 64 | 1.26e-05 | 1.4e-06 | none | correct, clean | 4.4 / 4.9 | 0.2 / 0.1 |
+| moe_down_q5_0 | k_moe_down | 2x1x1 TGs x 64 | 1.11e-06 | 3.1e-06 | none | correct, clean | 3.9 / 3.4 | 0.1 / 0.1 |
+| argmax1 | k_argmax1 | 4x1x1 TGs x 1024 | 0.00e+00 | 0.0e+00 | none | correct, clean | 38.6 / 13.7 | 22.5 / 0.8 |
+| argmax2 | k_argmax2 | 1x1x1 TGs x 32 | 0.00e+00 | 0.0e+00 | none | correct, clean | 0.2 / 0.1 | 0.1 / 0.0 |
+| loopcd_hidden | k_loopcd_hidden | 9x1x1 TGs x 256 | 2.56e-07 | 4.1e-07 | none | correct, clean | 1.4 / 1.3 | 0.2 / 0.1 |
+| buf_copy_f32 | k_buf_copy_f32 | 6x1x1 TGs x 256 | 0.00e+00 | 0.0e+00 | none | correct, clean | 0.9 / 0.9 | 0.4 / 0.1 |
+| lmhead_q6k_dual | k_lmhead_q6k_dual_f32 | 8x1x1 TGs x 128 | 4.51e-05 | 2.3e-06 | none | correct, clean | 13.7 / 13.6 | 0.4 / 0.3 |
+
+### Batched / prefill path (`kernels+prefill+batch.metal`, 16 cases)
+
+| case | kernel | geometry | max abs err | max rel err | diagnostics (checked, all checks on) | verdict | checked ms first / warm | fast ms first / warm |
+|---|---|---|---|---|---|---|---|---|
+| wo_post_q4k_B21 | k_wo_post_sg4 | 1x2x1 TGs x 128 | 2.17e-04 | 9.4e-06 | none | correct, clean | 229.6 / 223.8 | 12.6 / 10.0 |
+| wo_post_bf16_Kragged_B17 | k_wo_post_sg4 | 1x2x1 TGs x 128 | 2.34e-06 | 9.9e-06 | none | correct, clean; Mac decides (K edge) | 189.2 / 216.5 | 8.8 / 8.6 |
+| gemm_sg4_2seg_T19 | k_gemm_sg4 | 1x3x1 TGs x 128 | 7.92e-06 | 8.1e-06 | none | correct, clean; Mac decides (K edge) | 27.0 / 20.0 | 1.6 / 0.7 |
+| gemm_sg4_hout_T19 | k_gemm_sg4 | 1x2x1 TGs x 128 | 1.56e-02 | 4.8e-04 | none | correct, clean | 9.5 / 9.3 | 0.6 / 0.5 |
+| moe_dir_gu2_q4k | k_moe_dir_gu2 | 4x2x1 TGs x 128 | 5.39e-02 | 4.0e-04 | none | correct, clean | 4.5 / 3.9 | 0.4 / 0.3 |
+| moe_dir_gu1_q4k | k_moe_dir_gu1 | 4x2x1 TGs x 128 | 6.84e-03 | 2.9e-04 | none | correct, clean | 2.2 / 2.0 | 0.4 / 0.2 |
+| moe_dir_dn2_q4_0 | k_moe_dir_dn2 | 4x1x1 TGs x 128 | 1.86e-03 | 3.9e-04 | none | correct, clean | 2.3 / 2.0 | 0.3 / 0.2 |
+| moe_dir_dn1_q8_0 | k_moe_dir_dn1 | 4x1x1 TGs x 128 | 2.80e-02 | 4.4e-04 | none | correct, clean | 2.0 / 1.8 | 0.2 / 0.2 |
+| moe_sg4_gu_q4k | k_moe_sg4 | 4x2x1 TGs x 128 | 8.40e-02 | 4.8e-04 | none | correct, clean | 128.1 / 83.9 | 3.7 / 3.7 |
+| moe_sg4_dn_q6k | k_moe_sg4 | 4x2x1 TGs x 128 | 6.13e-02 | 4.8e-04 | none | correct, clean | 131.0 / 126.0 | 3.4 / 3.5 |
+| gemm_sgm_T45 | k_gemm | 3x2x1 TGs x 128 | 7.94e-06 | 1.2e-05 | none | correct, clean | 33.3 / 25.9 | 16.5 / 22.7 |
+| moe_route4 | k_moe_route4 | 1x1x1 TGs x 1024 | 0.00e+00 | 0.0e+00 | none | correct, clean | 10.2 / 5.1 | 5.1 / 0.7 |
+| moe_comb_post_b | k_moe_comb_post_b | 7x3x1 TGs x 256 | 8.04e-07 | 3.8e-06 | none | correct, clean | 13.9 / 14.2 | 0.3 / 0.2 |
+| attn_prefix_samepos_B11 | k_attn_prefix_h | 2x8x1 TGs x 256 | 1.28e-03 | 5.8e-03 | none | correct, clean; run with the misaligned float4 store scalarised (emulator issue, xfail test_float4_store_at_8_byte_alignment) | 492.8 / 382.0 | 26.7 / 16.1 |
+| attn_prefix_smallspread_B5 | k_attn_prefix_h | 1x8x1 TGs x 256 | 1.17e-03 | 6.3e-03 | none | correct, clean; run with the misaligned float4 store scalarised (emulator issue, xfail test_float4_store_at_8_byte_alignment) | 218.4 / 209.2 | 10.1 / 9.2 |
+| attn_prefix_widewindow_B6 | k_attn_prefix_h | 1x8x1 TGs x 256 | 1.22e-03 | 5.5e-03 | none | correct, clean; run with the misaligned float4 store scalarised (emulator issue, xfail test_float4_store_at_8_byte_alignment) | 257.5 / 257.2 | 9.1 / 8.7 |
 
 ## Findings
 
-* **All 23 cases match their references** (max relative error 2e-5 for the float outputs; the integer and
-  bit-exact outputs (argmax with a planted tie, token id, copied words, partial-index bits) match exactly).
-  No real erisinky bug turned up in these kernels: no out-of-bounds access, no uninitialised read, no threadgroup
-  race, no barrier divergence, in 23 dispatches with all checks on.
-* **3 kernels report a device race that is an emulator false positive**: `k_mv` (post=1 router top-k),
-  `k_ctrl_apply` (job with `norm_w >= 0`) and `k_attn` (split combine). All three use `last_tg()`
-  (kernels.metal:79): each threadgroup writes its partials, bumps a device counter behind
-  `atomic_thread_fence(mem_device, seq_cst, thread_scope_device)`, and the threadgroup that reads
-  `count == total-1` reads everyone's partials. That is the standard release/acquire handoff and is correct on
-  hardware; the emulator does not model fences as release/acquire (DESIGN.md "Detector blind spots") and reports a
-  cross-threadgroup RAW/WAW. The reported site is the earlier access (the writes at L432, L514/517, L788/789). The
-  value computed is right. Minimal reproduction: `tests/msl/lasttg_fence.metal`, `tests/test_regressions.py`
-  (`test_last_tg_idiom_reports_no_race`, xfail strict; `test_last_tg_idiom_computes_the_sum` passes).
-* Emulator notes (no test, design level): (1) loading a `checked` and a `fast` module in one process makes the later
-  one win for every kernel name (warning "registered twice"); drivers use one flavour per process. (2) The MPP
-  headers (`MetalPerformancePrimitives.h` -> `msl/mpp.h`) were not in the tree yet, so `run_all.py` blanks the two
-  tensor `#include` lines of `kernels.metal` (line numbers preserved); the decode kernels use no tensor ops.
-
-## Not covered
-
-The batched/prefill path (`batch.metal`, `prefill.metal`: `matmul2d`, `simdgroup_matrix`), the speculative
-verify kernels, KV8 (`-DKV8=1`) and the multi-token variants of `k_mix`/`k_ctrl_*` beyond 2 tokens. `k_attn`
-was run with static conv taps (`kdyn_off = -1`), `pad = 0` and the non-ring layout only; `k_loopcd_logits_*`,
-`k_lmhead_q8_dual_f32` and `k_pack_k_i8` were not driven.
-
-## Mac jobs
-
-`validation/jobs/erisinky/*.json` (metal-job/1, validated with `gen_jobs.py check`) carry the same inputs as `data/*.bin`
-(7.5 MB; random quantized blocks and activations generated by `common.py`, nothing derived from erisinky
-source). They reference the kernel source as `erisinky/src/kernels.metal` next to the job, so on the Mac
-clone erisinky at the commit above into `validation/jobs/erisinky/erisinky/` (git-ignored). `language` is 4.0
-because the file includes the Metal 4 tensor headers.
+* **All 39 cases match their references; no real erisinky bug.** No out-of-bounds access, uninitialised read, threadgroup race or barrier
+  divergence beyond the emulator false positives below.
+* **Emulator false positive, still present after WP-H (9db627c): last-threadgroup-done idiom.** `k_mv` (post=1), `k_ctrl_apply` and `k_attn` still
+  report cross-threadgroup races although the values are right. The minimal repro `tests/msl/lasttg_fence.metal` (thread 0 writes and reads)
+  is fixed by WP-H, but erisinky's `last_tg()` has every thread write, a `threadgroup_barrier(mem_device)`, then thread 0 fences and bumps
+  the counter, then several threads read: `tests/msl/lasttg_fence_mt.metal`, `test_last_tg_multithread_reports_no_race` (xfail strict).
+  Missing edges: barrier(mem_device) -> thread 0's release, and thread 0's acquire -> barrier -> the other readers.
+* **Emulator false positive: misaligned vector store.** `k_attn_prefix_h` stores float4 partials at `(b*NH+H)*130 + 2 + col` floats, 8-byte
+  aligned. Apple GPUs accept that (erisinky runs on an M5); the emulator's 16-byte-aligned vector types make the compiler emit an aligned
+  store and it faults, reported as "null pointer dereference (an unbound buffer?)". `tests/msl/vec4_unaligned.metal`, two xfail tests
+  (store and load). The attention rows run a copy with that one statement written as four scalar stores (`--unpatched` runs erisinky's text and shows the fault).
+* **Not a bug, a precondition**: `k_attn_prefix_h`'s same-position fast path does no causal masking (it assumes every query is after the
+  prefix, which the engine guarantees); a first version of the same-position case with positions inside the prefix mismatched for that reason.
+* **Edge semantics (matmul2d / cooperative tensors).** The emulator reads out-of-extent operand elements as 0, clips stores and zero-fills a fresh
+  cooperative destination. Passing cases that depend on it: `wo_post_q4k_B21` (tokens 21 = 16 + 5, two idle simdgroups), `gemm_sg4_*`,
+  `moe_sg4_*` (counts 37/3/16), `attn_prefix_*` (nq = 1 tail tile, ragged last key chunk, `acc` starts from a zeroed cooperative tensor).
+  **Mac decides**: `wo_post_bf16_Kragged_B17` (K = 2288) and `gemm_sg4_2seg_T19` (seg1 K = 80) have K not a multiple of the 32-wide k step, so the
+  last step's activation slice runs past the row extent; the references assume zero (the emulator's rule). On hardware the result depends on
+  what a dynamic-extent edge read returns (jobs carry `meta.mac_decides`).
+* **Not covered**: `k_moe_route4`'s >2048-assignment path (atomic fill order is nondeterministic), the `_t` and `_hcs` kernel variants, the
+  speculative-verify kernels, KV8, `batch_opt.metal`, `dspark`.

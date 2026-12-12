@@ -1,0 +1,118 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_wo_post_bf16_Kragged_B17",
+ "description": "same kernel, bf16 weights, K=2288 (not a multiple of 32), B=17, nrows=100 (second row tile ragged), no residual",
+ "source": "erisinky/unit_batch.metal",
+ "language": "4.0",
+ "kernel": "k_wo_post_sg4",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   1,
+   2,
+   1
+  ],
+  "threadgroup": [
+   128,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "file": "data/erisinky_wo_post_bf16_Kragged_B17.b0.bin"
+  },
+  "1": {
+   "file": "data/erisinky_wo_post_bf16_Kragged_B17.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_wo_post_bf16_Kragged_B17.b2.bin"
+  },
+  "4": {
+   "fill": "random_f32",
+   "count": 221952,
+   "seed": 517,
+   "scale": 1.0
+  },
+  "5": {
+   "hex": "0000000000000000e01100001e00000064000000f008000000000000404c000040e5000000000000000000001100000000100000110000000000000011000000"
+  },
+  "7": {
+   "file": "data/erisinky_wo_post_bf16_Kragged_B17.b7.bin"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "check_indices": [
+    19520,
+    21222,
+    22925,
+    24628,
+    26331,
+    28034,
+    29737,
+    31440,
+    33143,
+    34846,
+    36549,
+    38252,
+    39954,
+    41657,
+    43360,
+    45063,
+    46766,
+    48469,
+    50172,
+    51875,
+    53578,
+    55281,
+    56984,
+    58687
+   ],
+   "rtol": 0.002,
+   "atol": 0.0001
+  },
+  {
+   "buffer": 4,
+   "dtype": "f32",
+   "check_indices": [
+    0,
+    9650,
+    19300,
+    28950,
+    38600,
+    48250,
+    57900,
+    67550,
+    77200,
+    86850,
+    96500,
+    106150,
+    115800,
+    125450,
+    135100,
+    144750,
+    154400,
+    164050,
+    173700,
+    183350,
+    193000,
+    202650,
+    212300,
+    221951
+   ],
+   "rtol": 0.002,
+   "atol": 0.0001
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  },
+  "mac_decides": "K=2288 is not a multiple of the 32-wide k step: the last step's X slice runs 16 columns past the row extent. The reference assumes those read 0 (the emulator's rule); on hardware the answer is whatever the dynamic-extent edge check does."
+ }
+}

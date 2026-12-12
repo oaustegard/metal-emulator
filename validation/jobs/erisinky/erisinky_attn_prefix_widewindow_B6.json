@@ -1,0 +1,82 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_attn_prefix_widewindow_B6",
+ "description": "same kernel, B=6, positions spread 280, sliding window 100, prefix starts at position 10 [wide-spread path (bias by direct dot)]",
+ "source": "erisinky/unit_batch.metal",
+ "language": "4.0",
+ "kernel": "k_attn_prefix_h",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   1,
+   8,
+   1
+  ],
+  "threadgroup": [
+   256,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "1": {
+   "file": "data/erisinky_attn_prefix_widewindow_B6.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_attn_prefix_widewindow_B6.b2.bin"
+  },
+  "5": {
+   "hex": "06000000960000000a000000c00000000000000000000300640000000000000040240000402d0000002e00000010000000000000000000000000000000000000"
+  },
+  "7": {
+   "file": "data/erisinky_attn_prefix_widewindow_B6.b7.bin"
+  },
+  "8": {
+   "fill": "random_f16",
+   "count": 393216,
+   "seed": 613,
+   "scale": 1.0
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "check_indices": [
+    11776,
+    12589,
+    13403,
+    14217,
+    15031,
+    15845,
+    16659,
+    17473,
+    18286,
+    19100,
+    19914,
+    20728,
+    21542,
+    22356,
+    23170,
+    23984,
+    24797,
+    25611,
+    26425,
+    27239,
+    28053,
+    28867,
+    29681,
+    30495
+   ],
+   "rtol": 0.005,
+   "atol": 0.003
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

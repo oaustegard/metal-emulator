@@ -1,0 +1,82 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_attn_prefix_samepos_B11",
+ "description": "GQA-packed flash decode over the shared prefix with matmul2d (QK, rel-bias, PV; 8-simdgroup scope), B=11 -> 33 query rows = 2 tiles (second has 1 row), pre_n=150 (last 64-key chunk ragged), full attention; every query is after the prefix (the fast path does no causal masking, as in the engine) [fast same-position path]",
+ "source": "erisinky/unit_batch.metal",
+ "language": "4.0",
+ "kernel": "k_attn_prefix_h",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   2,
+   8,
+   1
+  ],
+  "threadgroup": [
+   256,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "1": {
+   "file": "data/erisinky_attn_prefix_samepos_B11.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_attn_prefix_samepos_B11.b2.bin"
+  },
+  "5": {
+   "hex": "0b0000009600000000000000c00000000000000000000300000000000000000040420000c0520000005400000010000000000000000000000000000000000000"
+  },
+  "7": {
+   "file": "data/erisinky_attn_prefix_samepos_B11.b7.bin"
+  },
+  "8": {
+   "fill": "random_f16",
+   "count": 393216,
+   "seed": 611,
+   "scale": 1.0
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "check_indices": [
+    21504,
+    22996,
+    24488,
+    25980,
+    27472,
+    28964,
+    30456,
+    31948,
+    33441,
+    34933,
+    36425,
+    37917,
+    39409,
+    40901,
+    42393,
+    43885,
+    45378,
+    46870,
+    48362,
+    49854,
+    51346,
+    52838,
+    54330,
+    55823
+   ],
+   "rtol": 0.005,
+   "atol": 0.003
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

@@ -1,0 +1,82 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_attn_prefix_smallspread_B5",
+ "description": "same kernel, B=5 (15 query rows), positions spread 30 [small-spread path (bias via a second matmul2d, 8-simdgroup scope)]",
+ "source": "erisinky/unit_batch.metal",
+ "language": "4.0",
+ "kernel": "k_attn_prefix_h",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   1,
+   8,
+   1
+  ],
+  "threadgroup": [
+   256,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "1": {
+   "file": "data/erisinky_attn_prefix_smallspread_B5.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_attn_prefix_smallspread_B5.b2.bin"
+  },
+  "5": {
+   "hex": "050000009600000000000000c000000000000000000003000000000000000000401e0000c0250000402600000010000000000000000000000000000000000000"
+  },
+  "7": {
+   "file": "data/erisinky_attn_prefix_smallspread_B5.b7.bin"
+  },
+  "8": {
+   "fill": "random_f16",
+   "count": 393216,
+   "seed": 612,
+   "scale": 1.0
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "check_indices": [
+    9792,
+    10470,
+    11148,
+    11826,
+    12504,
+    13183,
+    13861,
+    14539,
+    15217,
+    15895,
+    16574,
+    17252,
+    17930,
+    18608,
+    19287,
+    19965,
+    20643,
+    21321,
+    21999,
+    22678,
+    23356,
+    24034,
+    24712,
+    25391
+   ],
+   "rtol": 0.005,
+   "atol": 0.003
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

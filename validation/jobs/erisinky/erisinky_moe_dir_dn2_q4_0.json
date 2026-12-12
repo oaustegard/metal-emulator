@@ -1,0 +1,73 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_moe_dir_dn2_q4_0",
+ "description": "3 tiles of 2 token(s), wtype 2 down projection, K=1152 (36 blocks over 32 lanes)",
+ "source": "erisinky/unit_batch.metal",
+ "language": "4.0",
+ "kernel": "k_moe_dir_dn2",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   4,
+   1,
+   1
+  ],
+  "threadgroup": [
+   128,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "file": "data/erisinky_moe_dir_dn2_q4_0.b0.bin"
+  },
+  "2": {
+   "file": "data/erisinky_moe_dir_dn2_q4_0.b2.bin"
+  },
+  "5": {
+   "hex": "00000000000000004014000088020000020000000009000080040000800000000000000040000000400e00001000000000000000000000000000000000000000"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f16",
+   "check_indices": [
+    7296,
+    7300,
+    7304,
+    7308,
+    7312,
+    7316,
+    7320,
+    7324,
+    7329,
+    7333,
+    7337,
+    7341,
+    7345,
+    7349,
+    7353,
+    7357,
+    7362,
+    7366,
+    7370,
+    7374,
+    7378,
+    7382,
+    7386,
+    7391
+   ],
+   "rtol": 0.003,
+   "atol": 0.002
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

@@ -1,0 +1,73 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_moe_sg4_dn_q6k",
+ "description": "expert tile list with ragged counts 37/3/16 (simdgroups with no tokens skip the matmul), column blocks 0 and 1, wtype 14, K=512: plain half store of 64 rows; grid x has one tile too many",
+ "source": "erisinky/unit_batch.metal",
+ "language": "4.0",
+ "kernel": "k_moe_sg4",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   4,
+   2,
+   1
+  ],
+  "threadgroup": [
+   128,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "file": "data/erisinky_moe_sg4_dn_q6k.b0.bin"
+  },
+  "2": {
+   "file": "data/erisinky_moe_sg4_dn_q6k.b2.bin"
+  },
+  "5": {
+   "hex": "000000000000000000d20000a40100000e0000008000000000020000800000000000000040000000003900008000000000000000c03800000000000000000000"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f16",
+   "check_indices": [
+    29184,
+    29495,
+    29807,
+    30118,
+    30430,
+    30742,
+    31053,
+    31365,
+    31676,
+    31988,
+    32300,
+    32611,
+    32923,
+    33234,
+    33546,
+    33858,
+    34169,
+    34481,
+    34792,
+    35104,
+    35416,
+    35727,
+    36039,
+    36351
+   ],
+   "rtol": 0.003,
+   "atol": 0.002
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

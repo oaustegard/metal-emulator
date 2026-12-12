@@ -1,0 +1,114 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_moe_comb_post_b",
+ "description": "MoE expert sum (half yd gathered through inv, one token with an unrouted slot, one with a single expert) + SoA ring post-conv + residual; E=2304 = 2.25 tiles of 1024 (third y tile is mostly past the end)",
+ "source": "erisinky/unit_batch.metal",
+ "language": "4.0",
+ "kernel": "k_moe_comb_post_b",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   7,
+   3,
+   1
+  ],
+  "threadgroup": [
+   256,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "1": {
+   "file": "data/erisinky_moe_comb_post_b.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_moe_comb_post_b.b2.bin"
+  },
+  "4": {
+   "fill": "random_f32",
+   "count": 139776,
+   "seed": 593,
+   "scale": 1.0
+  },
+  "5": {
+   "hex": "00000000405a0000805a0000809900000000000007000000001000000000000007000000000000000000000000000000"
+  },
+  "7": {
+   "file": "data/erisinky_moe_comb_post_b.b7.bin"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "check_indices": [
+    39296,
+    39997,
+    40698,
+    41399,
+    42100,
+    42801,
+    43503,
+    44204,
+    44905,
+    45606,
+    46307,
+    47008,
+    47710,
+    48411,
+    49112,
+    49813,
+    50514,
+    51215,
+    51917,
+    52618,
+    53319,
+    54020,
+    54721,
+    55423
+   ],
+   "rtol": 0.0001,
+   "atol": 1e-05
+  },
+  {
+   "buffer": 4,
+   "dtype": "f32",
+   "check_indices": [
+    0,
+    6077,
+    12154,
+    18231,
+    24308,
+    30385,
+    36463,
+    42540,
+    48617,
+    54694,
+    60771,
+    66848,
+    72926,
+    79003,
+    85080,
+    91157,
+    97234,
+    103311,
+    109389,
+    115466,
+    121543,
+    127620,
+    133697,
+    139775
+   ],
+   "rtol": 0.0001,
+   "atol": 1e-05
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

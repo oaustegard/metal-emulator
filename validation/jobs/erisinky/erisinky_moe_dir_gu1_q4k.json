@@ -1,0 +1,73 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_moe_dir_gu1_q4k",
+ "description": "3 tiles of 1 token(s), Q4_K gate/up pair, K=512 (nb=2: simdgroup lanes with ix >= nb idle), SiTU * routing weight; grid x has one tile too many (early return)",
+ "source": "erisinky/unit_batch.metal",
+ "language": "4.0",
+ "kernel": "k_moe_dir_gu1",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   4,
+   2,
+   1
+  ],
+  "threadgroup": [
+   128,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "file": "data/erisinky_moe_dir_gu1_q4k.b0.bin"
+  },
+  "2": {
+   "file": "data/erisinky_moe_dir_gu1_q4k.b2.bin"
+  },
+  "5": {
+   "hex": "000000000000000000190500200100000c0000000009000000020000800000000000000040000000000400008004000001000000c00300000000f0410000a041"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f16",
+   "check_indices": [
+    2048,
+    2198,
+    2348,
+    2498,
+    2648,
+    2799,
+    2949,
+    3099,
+    3249,
+    3399,
+    3550,
+    3700,
+    3850,
+    4000,
+    4151,
+    4301,
+    4451,
+    4601,
+    4751,
+    4902,
+    5052,
+    5202,
+    5352,
+    5503
+   ],
+   "rtol": 0.003,
+   "atol": 0.002
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

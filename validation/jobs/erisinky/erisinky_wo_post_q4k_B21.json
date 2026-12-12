@@ -1,0 +1,117 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_wo_post_q4k_B21",
+ "description": "fused wo GEMM (matmul2d 16x64x32, cooperative-tensor epilogue) + ring post-conv + residual: Q4_K, K=2304, B=21 tokens (simdgroup 1 holds 5 tokens, simdgroups 2-3 none), 2 row tiles of 64",
+ "source": "erisinky/unit_batch.metal",
+ "language": "4.0",
+ "kernel": "k_wo_post_sg4",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   1,
+   2,
+   1
+  ],
+  "threadgroup": [
+   128,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "file": "data/erisinky_wo_post_q4k_B21.b0.bin"
+  },
+  "1": {
+   "file": "data/erisinky_wo_post_q4k_B21.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_wo_post_q4k_B21.b2.bin"
+  },
+  "4": {
+   "fill": "random_f32",
+   "count": 274176,
+   "seed": 507,
+   "scale": 1.0
+  },
+  "5": {
+   "hex": "0000000000000000100500000c000000800000000009000000000000c05e0000c01b010001000000000000001500000000100000150000000000000015000000"
+  },
+  "7": {
+   "file": "data/erisinky_wo_post_q4k_B21.b7.bin"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "check_indices": [
+    24256,
+    26359,
+    28463,
+    30566,
+    32670,
+    34774,
+    36877,
+    38981,
+    41084,
+    43188,
+    45292,
+    47395,
+    49499,
+    51602,
+    53706,
+    55810,
+    57913,
+    60017,
+    62120,
+    64224,
+    66328,
+    68431,
+    70535,
+    72639
+   ],
+   "rtol": 0.002,
+   "atol": 0.0001
+  },
+  {
+   "buffer": 4,
+   "dtype": "f32",
+   "check_indices": [
+    0,
+    11920,
+    23841,
+    35761,
+    47682,
+    59603,
+    71523,
+    83444,
+    95365,
+    107285,
+    119206,
+    131127,
+    143047,
+    154968,
+    166889,
+    178809,
+    190730,
+    202651,
+    214571,
+    226492,
+    238413,
+    250333,
+    262254,
+    274175
+   ],
+   "rtol": 0.002,
+   "atol": 0.0001
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

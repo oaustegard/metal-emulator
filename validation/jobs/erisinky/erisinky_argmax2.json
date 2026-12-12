@@ -33,6 +33,12 @@
   {
    "buffer": 6,
    "dtype": "i32",
+   "check_indices": [
+    0,
+    1,
+    2,
+    3
+   ],
    "exact": true
   }
  ],

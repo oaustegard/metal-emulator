@@ -1,0 +1,73 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_moe_sg4_gu_q4k",
+ "description": "expert tile list with ragged counts 37/3/16 (simdgroups with no tokens skip the matmul), column blocks 0 and 1, wtype 12, K=512: SiTU epilogue (4 quads of gate + matching up quads from the cooperative tensor); grid x has one tile too many",
+ "source": "erisinky/unit_batch.metal",
+ "language": "4.0",
+ "kernel": "k_moe_sg4",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   4,
+   2,
+   1
+  ],
+  "threadgroup": [
+   128,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "file": "data/erisinky_moe_sg4_gu_q4k.b0.bin"
+  },
+  "2": {
+   "file": "data/erisinky_moe_sg4_gu_q4k.b2.bin"
+  },
+  "5": {
+   "hex": "000000000000000000580500200100000c0000000009000000020000800000000000000040000000003900008004000001000000c03800000000f0410000a041"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f16",
+   "check_indices": [
+    29184,
+    31988,
+    34793,
+    37598,
+    40403,
+    43208,
+    46012,
+    48817,
+    51622,
+    54427,
+    57232,
+    60037,
+    62841,
+    65646,
+    68451,
+    71256,
+    74061,
+    76866,
+    79670,
+    82475,
+    85280,
+    88085,
+    90890,
+    93695
+   ],
+   "rtol": 0.003,
+   "atol": 0.002
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}
