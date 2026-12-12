@@ -45,11 +45,6 @@ def vec4_lib():
     return host.Library(str(build.compile(str(MSL / "vec4_unaligned.metal"), flavour="checked").path))
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "emulator false positive: a float4 store through a pointer that is only 8-byte aligned faults (SIGSEGV at nil, reported "
-    "as 'null pointer dereference ... unbound buffer'). Apple GPUs accept it: erisinky's k_attn_prefix_h stores float4 partials "
-    "at a 130-float row pitch + 2 and runs on an M5. The vector types are 16-byte aligned, so the compiler emits aligned "
-    "stores/loads. Fix: make vector loads/stores through device/threadgroup pointers alignment-agnostic (runtime/include/msl/vec.h)."))
 def test_float4_store_at_8_byte_alignment(vec4_lib):
     out = host.Buffer.zeros(4 * 16)
     rep = vec4_lib.dispatch("store_f4_at_offset", threadgroups=(1, 1, 1), threadgroup=(32, 1, 1),
@@ -58,7 +53,6 @@ def test_float4_store_at_8_byte_alignment(vec4_lib):
     assert out.numpy(np.float32)[2:6].tolist() == [1.0, 2.0, 3.0, 4.0]
 
 
-@pytest.mark.xfail(strict=True, reason="same cause as test_float4_store_at_8_byte_alignment, for a float4 load")
 def test_float4_load_at_8_byte_alignment(vec4_lib):
     src = host.Buffer.from_bytes(np.arange(16, dtype=np.float32).tobytes())
     out = host.Buffer.zeros(16)

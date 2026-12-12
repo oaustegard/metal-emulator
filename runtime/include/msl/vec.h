@@ -40,6 +40,17 @@ struct native_tag {};
 template <class T> inline constexpr bool is_bool_t = std::is_same<T, bool>::value;
 template <class T> using storage_t = typename std::conditional<is_bool_t<T>, unsigned char, T>::type;
 template <class T, int N> using ext_t = storage_t<T> __attribute__((ext_vector_type(N)));
+// Under-aligned views of a vector object's native storage. Metal accepts a float4* that is only
+// element-aligned (e.g. 8 bytes); vec<T,N> is alignas(16) for struct layout, so a plain `o.v` load
+// or store would be emitted as movaps. All whole-vector loads/stores go through these.
+template <class V> inline typename V::native_t nat(const V& x) {
+    typedef typename V::native_t __attribute__((aligned(alignof(typename V::elem)), may_alias)) U;
+    return *reinterpret_cast<const U*>(&x);
+}
+template <class V> inline void nat_store(V& x, typename V::native_t n) {
+    typedef typename V::native_t __attribute__((aligned(alignof(typename V::elem)), may_alias)) U;
+    *reinterpret_cast<U*>(&x) = n;
+}
 template <class T, int N> struct vec_data;
 
 }  // namespace detail
@@ -127,7 +138,7 @@ template <int N, class M> inline ext_t<bool, N> mask_to_bool(M m) {
 
 // ---- vector operand normalisation ------------------------------------------------------
 template <class T, int... I> vec<T, (int)sizeof...(I)> swz_load(const swz<T, I...>& s);
-template <class T, int N> constexpr const vec<T, N>& as_vec(const vec<T, N>& v) { return v; }
+template <class T, int N> inline vec<T, N> as_vec(const vec<T, N>& v) { return v; }
 template <class T, int... I> inline vec<T, (int)sizeof...(I)> as_vec(const swz<T, I...>& s) { return swz_load(s); }
 template <class T, int N> inline vec<T, N> as_vec(const packed_vec<T, N>& p) { return p.load(); }
 
@@ -137,13 +148,13 @@ template <class U, class T, int N> inline vec<U, N> vec_cast(const vec<T, N>& a)
     if constexpr (is_same_v<T, U>) {
         return a;
     } else if constexpr (is_bool_t<U>) {
-        return To(native_tag{}, mask_to_bool<N>(a.v != 0));
+        return To(native_tag{}, mask_to_bool<N>(nat(a) != 0));
     } else if constexpr (is_fp<T> && is_int<U>) {
         typename To::native_t r{};
-        for (int i = 0; i < N; ++i) r[i] = sat_f2i<U>(a.v[i]);
+        for (int i = 0; i < N; ++i) r[i] = sat_f2i<U>(nat(a)[i]);
         return To(native_tag{}, r);
     } else {
-        return To(native_tag{}, __builtin_convertvector(a.v, typename To::native_t));
+        return To(native_tag{}, __builtin_convertvector(nat(a), typename To::native_t));
     }
 }
 
@@ -154,7 +165,7 @@ template <class R, class X> inline typename R::native_t to_native(const X& x) {
         return splat<E, R::count>(cvt<E>(x));
     } else {
         const auto& v = as_vec(x);
-        if constexpr (is_same_v<velem<X>, E>) return v.v;
+        if constexpr (is_same_v<velem<X>, E>) return nat(v);
         else return vec_cast<E>(v).v;
     }
 }
@@ -233,7 +244,7 @@ template <class T, class A> inline void put(storage_t<T>* t, int& k, const A& a)
         t[k++] = (storage_t<T>)cvt<T>(a);
     } else {
         const auto& v = as_vec(a);
-        for (int i = 0; i < vn<A>; ++i) t[k++] = (storage_t<T>)cvt<T>(v.v[i]);
+        for (int i = 0; i < vn<A>; ++i) t[k++] = (storage_t<T>)cvt<T>(nat(v)[i]);
     }
 }
 template <class T, int N, class... A> inline ext_t<T, N> build(const A&... a) {
@@ -256,9 +267,9 @@ template <class T, int N> struct vec : detail::vec_data<T, N> {
     static constexpr int count = N;
 
     vec() : base(native_t{}) {}
-    vec(const vec& o) : base(o.v) {}
+    vec(const vec& o) : base(detail::nat(o)) {}
     vec& operator=(const vec& o) {
-        this->v = o.v;
+        detail::nat_store(*this, detail::nat(o));
         return *this;
     }
     vec(detail::native_tag, native_t n) : base(n) {}
@@ -272,7 +283,7 @@ template <class T, int N> struct vec : detail::vec_data<T, N> {
                                                detail::is_same_v<detail::velem<A>, T> &&
                                                !detail::is_same_v<detail::remove_cvref_t<A>, vec>,
                                            int> = 0>
-    vec(const A& a) : base(detail::as_vec(a).v) {}
+    vec(const A& a) : base(detail::nat(detail::as_vec(a))) {}
 
     // from a vector of another element type, element-wise: float4(half4_value). Explicit,
     // like MSL, except between floating-point types (half/float/bfloat), where mixed
@@ -281,12 +292,12 @@ template <class T, int N> struct vec : detail::vec_data<T, N> {
                                                !detail::is_same_v<detail::velem<A>, T> &&
                                                (!detail::is_fp<T> || !detail::is_fp<detail::velem<A>>),
                                            int> = 0>
-    explicit vec(const A& a) : base(detail::vec_cast<T>(detail::as_vec(a)).v) {}
+    explicit vec(const A& a) : base(detail::nat(detail::vec_cast<T>(detail::as_vec(a)))) {}
     template <class A, detail::enable_if_t<detail::is_vecish<A> && detail::vn<A> == N &&
                                                !detail::is_same_v<detail::velem<A>, T> &&
                                                detail::is_fp<T> && detail::is_fp<detail::velem<A>>,
                                            int> = 0>
-    vec(const A& a) : base(detail::vec_cast<T>(detail::as_vec(a)).v) {}
+    vec(const A& a) : base(detail::nat(detail::vec_cast<T>(detail::as_vec(a)))) {}
 
     // any mix of scalars and vectors whose components add up to N
     template <class A0, class A1, class... R,
@@ -316,11 +327,11 @@ template <class T, int N> struct vec : detail::vec_data<T, N> {
 #undef MSL_VEC_COMPOUND
 
     vec& operator++() {
-        this->v = this->v + (detail::storage_t<T>)1;
+        detail::nat_store(*this, detail::nat(*this) + (detail::storage_t<T>)1);
         return *this;
     }
     vec& operator--() {
-        this->v = this->v - (detail::storage_t<T>)1;
+        detail::nat_store(*this, detail::nat(*this) - (detail::storage_t<T>)1);
         return *this;
     }
     vec operator++(int) {
@@ -486,7 +497,7 @@ MSL_CMP_OP(>=)
 template <class A, detail::enable_if_t<detail::is_vecish<A> && !detail::is_bool_t<detail::velem<A>>, int> = 0>
 inline vec<detail::velem<A>, detail::vn<A>> operator-(const A& a) {
     using R = vec<detail::velem<A>, detail::vn<A>>;
-    return R(detail::native_tag{}, -detail::as_vec(a).v);
+    return R(detail::native_tag{}, -detail::nat(detail::as_vec(a)));
 }
 template <class A, detail::enable_if_t<detail::is_vecish<A> && !detail::is_bool_t<detail::velem<A>>, int> = 0>
 inline vec<detail::velem<A>, detail::vn<A>> operator+(const A& a) {
@@ -495,11 +506,11 @@ inline vec<detail::velem<A>, detail::vn<A>> operator+(const A& a) {
 template <class A, detail::enable_if_t<detail::is_vecish<A> && detail::is_int<detail::velem<A>>, int> = 0>
 inline vec<detail::velem<A>, detail::vn<A>> operator~(const A& a) {
     using R = vec<detail::velem<A>, detail::vn<A>>;
-    return R(detail::native_tag{}, ~detail::as_vec(a).v);
+    return R(detail::native_tag{}, ~detail::nat(detail::as_vec(a)));
 }
 template <class A, detail::enable_if_t<detail::is_vecish<A> && detail::is_bool_t<detail::velem<A>>, int> = 0>
 inline vec<bool, detail::vn<A>> operator!(const A& a) {
-    return vec<bool, detail::vn<A>>(detail::native_tag{}, detail::as_vec(a).v ^ (unsigned char)1);
+    return vec<bool, detail::vn<A>>(detail::native_tag{}, detail::nat(detail::as_vec(a)) ^ (unsigned char)1);
 }
 
 // ---- vector type names ------------------------------------------------------------------------------
