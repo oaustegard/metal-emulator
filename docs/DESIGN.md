@@ -226,3 +226,41 @@ erisinky is third-party code, so its kernels are compiled and run only inside
 the jail of `oaustegard/claude-workspace` (`scripts/jail.sh`; CLAUDE.md has
 the command). Whoever commits output of a jailed run reads it first, to make
 sure it holds only results and no file contents it could have read.
+
+## As built (WP-A–D)
+
+Details settled during implementation; they refine the sections above.
+
+- **Divergent collectives**: when a SIMD-group's lanes are blocked at different
+  collective sites, the lanes at the earliest site in source order (file, line,
+  column) run first, which models reconvergence after a divergent branch.
+- **Runtime files**: the scheduler's internal header is `runtime/src/scheduler.h`
+  (not `sched.h`, which would shadow the system header). `runtime/src/detect_ext.h`
+  extends `detect.h` with fault recovery (`det::set_recovery`, a
+  `sigjmp_buf` per worker: a guard-page fault becomes an `oob` diagnostic and
+  the dispatch ends cleanly) and `det::last_report()` (per OS thread).
+  `rt::collective_warn(site, what)` (declared in `msl/simd.h`) records a
+  `collective_divergence` warning. Dispatches in one process are serialised.
+- **Detector blind spots**: sanitizer coverage does not see `llvm.memcpy`
+  (trivial struct copies), `atomicrmw`/`cmpxchg`, or accesses wider than 16
+  bytes. Vector classes have user-provided copy operations so their copies stay
+  visible. Atomic fences are not modelled as acquire/release, so a
+  flag-and-fence handoff between threadgroups shows as a device race.
+  `simdgroup_barrier(mem_device)` does not order device accesses. Device-race
+  shadow memory is capped (env `MSL_RACE_SHADOW_MB`, default 4096); past the
+  cap tracking stops with a warning.
+- **Report fields**: race diagnostics list the earlier access first
+  (`site_pc`, `threads[0]`) and carry `class` (`lockstep`, `cross-simdgroup`,
+  `cross-threadgroup`), `hazard` and `space`; `oob` offsets are relative to the
+  buffer binding, negative for underflow; `counters.buffers` and
+  `counters.tg_bytes` appear only with `MSL_TRACE_LINES`. Atomics are exempt
+  from race, uninit and counter tracking, not from bounds.
+- **Conversions**: float to integer vector conversions saturate and map NaN to
+  0, as Apple GPUs do; scalar C casts are plain C++ casts.
+- **Environment**: `METALEMU_WORKERS`, `METALEMU_DETERMINISTIC`,
+  `METALEMU_STACK_KB` (64), `METALEMU_SPIN_LIMIT` (10^7).
+- **Throughput** (4 x86-64 cores, `fast` flavour): 99M threads/s for a
+  barrier-free kernel, 1.3M threads/s for one with 16 barriers per thread. The
+  `checked` flavour adds 2–23 ns per memory access, depending on which checks
+  are on.
+- The aarch64 context switch is written but has not run.
