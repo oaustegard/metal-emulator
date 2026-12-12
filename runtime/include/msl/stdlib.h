@@ -5,6 +5,7 @@
 //   vec.h     vector and packed vector types, swizzles, operators, as_type, builtin_as
 //   math.h    common / integer / relational / geometric / math functions, fast::, precise::
 //   matrix.h  float2x2 .. half4x4
+//   simdgroup_matrix.h  simdgroup_float8x8 ..., simdgroup_load/store/multiply
 //   rt.h      the runtime interface (barriers, threadgroup memory, built-ins)
 //
 // Compile with: clang++ -std=c++17 -Xclang -ffloat16-excess-precision=none
@@ -25,3 +26,6 @@
 #if __has_include("atomic.h")
 #include "atomic.h"
 #endif
+
+// WP-E: simdgroup_matrix is part of <metal_stdlib> in Metal. It calls rt::simd_collective.
+#include "simdgroup_matrix.h"

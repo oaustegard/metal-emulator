@@ -193,7 +193,7 @@ def check_unit(args, unit: str, files: list, flags: list, sources: dict) -> dict
     cpp_path = os.path.join(args.out, f"unit-{tag}.cpp")
     with open(cpp_path, "w", encoding="utf-8") as f:
         f.write(rw.cpp)
-    cmd = [args.clang, "-std=c++17", "-fsyntax-only", "-w", "-fno-caret-diagnostics",
+    cmd = [args.clang, "-std=c++20", "-fsyntax-only", "-w", "-fno-caret-diagnostics",
            "-fno-color-diagnostics", f"-ferror-limit={args.max_errors}",
            "-Xclang", "-ffloat16-excess-precision=none"] + flags + list(args.clang_arg)
     for inc in args.include:

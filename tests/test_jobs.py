@@ -286,7 +286,9 @@ def test_committed_jobs_are_what_the_generator_writes(tmp_path):
     for f in sorted(tmp_path.rglob("*.json")):
         rel = f.relative_to(tmp_path)
         assert (JOBS / rel).read_text() == f.read_text(), f"{rel} differs from `gen_jobs.py generate`"
-    committed = {p.relative_to(JOBS) for p in JOBS.rglob("*.json")}
+    # job sets gen_jobs.py owns (others, e.g. erisinky/ from tools/erisinky, have their own generator)
+    owned = {p.relative_to(tmp_path).parts[0] for p in tmp_path.rglob("*.json")}
+    committed = {p.relative_to(JOBS) for p in JOBS.rglob("*.json") if p.relative_to(JOBS).parts[0] in owned}
     assert committed == {p.relative_to(tmp_path) for p in tmp_path.rglob("*.json")}
 
 

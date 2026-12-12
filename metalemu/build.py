@@ -196,8 +196,8 @@ def _cflags(flavour: str, defines: Optional[Mapping], include_dirs: Iterable, op
             extra_flags: Sequence[str]) -> list:
     if flavour not in FLAVOURS:
         raise ValueError(f"flavour must be one of {FLAVOURS}, not {flavour!r}")
-    flags = ["-std=c++17", "-fPIC", "-g",
-             "-Xclang", "-ffloat16-excess-precision=none",
+    flags = ["-std=c++20", "-fPIC", "-g",
+             "-Xclang", "-ffloat16-excess-precision=standard",
              # MSL integers wrap; kernels punch through pointer casts (uchar* as uint*, half* as half4*)
              "-fwrapv", "-fno-strict-aliasing", "-fno-math-errno",
              "-fno-color-diagnostics",

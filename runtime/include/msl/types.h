@@ -144,6 +144,16 @@ using ::uint64_t;
 using ::uint8_t;
 using ::uintptr_t;
 
+// <metal_type_traits>: MSL exposes the standard type traits in namespace metal.
+using std::conditional; using std::conditional_t; using std::enable_if; using std::enable_if_t;
+using std::is_same; using std::is_same_v; using std::is_integral; using std::is_integral_v;
+using std::is_floating_point; using std::is_floating_point_v; using std::is_signed; using std::is_signed_v;
+using std::is_unsigned; using std::is_unsigned_v; using std::is_arithmetic; using std::is_arithmetic_v;
+using std::is_scalar; using std::is_scalar_v; using std::is_const; using std::remove_cv; using std::remove_cv_t;
+using std::remove_const_t; using std::remove_reference; using std::remove_reference_t; using std::decay_t;
+using std::integral_constant; using std::true_type; using std::false_type; using std::make_unsigned_t;
+using std::make_signed_t; using std::is_trivially_copyable;
+
 namespace detail {
 
 template <bool C, class T = void> using enable_if_t = typename std::enable_if<C, T>::type;
