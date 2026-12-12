@@ -1,0 +1,32 @@
+// Minimal stand-in for <metal_stdlib>, used only by tests/test_rewrite.py to
+// syntax-check rewritten output without depending on the real library
+// (runtime/include/metal_stdlib, work package A). Scalars, a few ext-vectors,
+// atomics, barriers and builtin_as: enough for the snippets in tests/msl.
+#pragma once
+#include <cstdint>
+#include <cstddef>
+#include "msl/rt.h"
+
+namespace metal {
+typedef unsigned char uchar;
+typedef unsigned short ushort;
+typedef unsigned int uint;
+typedef unsigned long ulong;
+typedef _Float16 half;
+typedef float float4 __attribute__((ext_vector_type(4)));
+typedef half half4 __attribute__((ext_vector_type(4)));
+typedef unsigned int uint2 __attribute__((ext_vector_type(2)));
+typedef unsigned int uint3 __attribute__((ext_vector_type(3)));
+typedef unsigned short ushort2 __attribute__((ext_vector_type(2)));
+typedef unsigned short ushort3 __attribute__((ext_vector_type(3)));
+struct atomic_uint { unsigned int v; };
+struct mem_flags { enum : unsigned { mem_none = 0, mem_device = 1, mem_threadgroup = 2 }; };
+inline void threadgroup_barrier(unsigned) {}
+inline float simd_sum(float x) { return x; }
+inline float fma(float a, float b, float c) { return a * b + c; }
+inline float exp(float x) { return x; }
+}  // namespace metal
+
+namespace msl {
+template <class T> T builtin_as(::msl::rt::Builtin) { return T{}; }
+}  // namespace msl
