@@ -109,13 +109,26 @@ def test_report_fields(hk):
     assert {"threads", "threadgroups", "simdgroups"} <= set(r.counters)
 
 
-def test_duplicate_kernel_name_warns_and_last_wins():
-    p = subprocess.run([sys.executable, "-c",
-        "from pathlib import Path\nfrom metalemu import host, runtime_build as rb\n"
+def test_same_kernel_name_in_two_modules_resolves_per_library():
+    """Registries are per module: each Library dispatches its own `scale`, with no warning."""
+    code = (
+        "from pathlib import Path\nimport numpy as np\nfrom metalemu import host, runtime_build as rb\n"
         f"a=rb.compile_module([Path({str(KDIR/'host_k.cpp')!r})]);b=rb.compile_module([Path({str(KDIR/'host_k2.cpp')!r})])\n"
-        "host.Library(a);host.Library(b);print('done')"], capture_output=True, text=True, timeout=300)
-    assert p.returncode == 0 and "done" in p.stdout
-    assert "scale" in p.stderr
+        "A=host.Library(a);B=host.Library(b)\n"
+        "assert len(A.kernels['scale']['args'])==3 and len(B.kernels['scale']['args'])==1\n"
+        "for lib in (A,B,A,B):\n"
+        "    out=host.Buffer.zeros(16)\n"
+        "    if lib is A:\n"
+        "        lib.dispatch('scale',threads=4,threadgroup=4,buffers={0:np.full(4,2,np.float32),1:out,2:host.bytes_of(np.array([(4,3.0)],dtype=[('n','u4'),('s','f4')]))})\n"
+        "        assert out.numpy(np.float32).tolist()==[6.0]*4\n"
+        "    else:\n"
+        "        lib.dispatch('scale',threads=4,threadgroup=4,buffers={0:out})\n"
+        "        assert out.numpy(np.float32).tolist()==[-1.0]*4\n"
+        "print('done')"
+    )
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)
+    assert p.returncode == 0 and "done" in p.stdout, p.stderr
+    assert "registered twice" not in p.stderr
 
 
 def test_dispatch_overhead_is_small(hk):

@@ -57,10 +57,22 @@ typedef _atomic<float> atomic_float;
 namespace atomic_detail {
 
 // begin on construction, end (a yield point) on destruction: after the operation.
+// op: 0 load, 1 store, 2 read-modify-write (rt.h, atomic_hb_pre). The happens-before release half
+// runs before the operation, the acquire half after it; `post_order` may be changed in between.
 struct Bracket {
     ::msl::rt::Site site;
-    explicit MSLRT_INLINE Bracket(const ::msl::rt::Site& s) : site(s) { ::msl::rt::atomic_begin(); }
-    MSLRT_INLINE ~Bracket() { ::msl::rt::atomic_end(site); }
+    const void* addr;
+    uint32_t op;
+    uint32_t post_order;
+    MSLRT_INLINE Bracket(const ::msl::rt::Site& s, const void* a, uint32_t o, memory_order ord)
+        : site(s), addr(a), op(o), post_order(ord) {
+        ::msl::rt::atomic_begin();
+        ::msl::rt::atomic_hb_pre(a, o, ord);
+    }
+    MSLRT_INLINE ~Bracket() {
+        ::msl::rt::atomic_hb_post(addr, op, post_order);
+        ::msl::rt::atomic_end(site);
+    }
 };
 
 MSLRT_INLINE void fence_for(memory_order o) {
@@ -86,7 +98,7 @@ MSLRT_INLINE T rmw(volatile T* p, F f) {
 template <class A>
 MSLRT_INLINE atomic_detail::value_of<A> atomic_load_explicit(A* object, memory_order order,
                                                              ::msl::rt::Site site = MSL_SITE()) {
-    atomic_detail::Bracket b(site);
+    atomic_detail::Bracket b(site, object, 0, order);
     atomic_detail::fence_for(order);
     atomic_detail::value_of<A> r;
     __atomic_load(&object->value_, &r, __ATOMIC_RELAXED);
@@ -96,7 +108,7 @@ MSLRT_INLINE atomic_detail::value_of<A> atomic_load_explicit(A* object, memory_o
 template <class A>
 MSLRT_INLINE void atomic_store_explicit(A* object, atomic_detail::value_of<A> desired, memory_order order,
                                         ::msl::rt::Site site = MSL_SITE()) {
-    atomic_detail::Bracket b(site);
+    atomic_detail::Bracket b(site, object, 1, order);
     __atomic_store(&object->value_, &desired, __ATOMIC_RELAXED);
     atomic_detail::fence_for(order);
 }
@@ -105,7 +117,7 @@ template <class A>
 MSLRT_INLINE atomic_detail::value_of<A> atomic_exchange_explicit(A* object, atomic_detail::value_of<A> desired,
                                                                  memory_order order,
                                                                  ::msl::rt::Site site = MSL_SITE()) {
-    atomic_detail::Bracket b(site);
+    atomic_detail::Bracket b(site, object, 2, order);
     atomic_detail::value_of<A> old;
     __atomic_exchange(&object->value_, &desired, &old, __ATOMIC_RELAXED);
     atomic_detail::fence_for(order);
@@ -117,10 +129,14 @@ template <class A>
 MSLRT_INLINE bool atomic_compare_exchange_weak_explicit(A* object, atomic_detail::value_of<A>* expected,
                                                         atomic_detail::value_of<A> desired, memory_order success,
                                                         memory_order failure, ::msl::rt::Site site = MSL_SITE()) {
-    atomic_detail::Bracket b(site);
+    atomic_detail::Bracket b(site, object, 2, success);
     bool ok = __atomic_compare_exchange(&object->value_, expected, &desired, true, __ATOMIC_RELAXED,
                                         __ATOMIC_RELAXED);
     atomic_detail::fence_for(ok ? success : failure);
+    if (!ok) {  // a failed exchange only loads
+        b.op = 0;
+        b.post_order = failure;
+    }
     return ok;
 }
 
@@ -130,7 +146,7 @@ MSLRT_INLINE bool atomic_compare_exchange_weak_explicit(A* object, atomic_detail
         A* object, atomic_detail::value_of<A> operand, memory_order order,                               \
         ::msl::rt::Site site = MSL_SITE()) {                                                             \
         typedef atomic_detail::value_of<A> T;                                                            \
-        atomic_detail::Bracket b(site);                                                                  \
+        atomic_detail::Bracket b(site, object, 2, order);                                                \
         T old;                                                                                           \
         if constexpr (std::is_integral<T>::value) {                                                      \
             old = INT_BUILTIN(&object->value_, operand, __ATOMIC_RELAXED);                               \
@@ -147,7 +163,7 @@ MSLRT_INLINE bool atomic_compare_exchange_weak_explicit(A* object, atomic_detail
         A* object, atomic_detail::value_of<A> operand, memory_order order,                               \
         ::msl::rt::Site site = MSL_SITE()) {                                                             \
         typedef atomic_detail::value_of<A> T;                                                            \
-        atomic_detail::Bracket b(site);                                                                  \
+        atomic_detail::Bracket b(site, object, 2, order);                                                \
         T old = atomic_detail::rmw(&object->value_, [operand](T cur) -> T { return (EXPR); });            \
         atomic_detail::fence_for(order);                                                                 \
         return old;                                                                                      \
@@ -167,11 +183,10 @@ MSLRT_ATOMIC_FETCH_CAS(max, (cur < operand ? operand : cur))
 MSLRT_INLINE void atomic_thread_fence(mem_flags flags, memory_order order,
                                       thread_scope scope = thread_scope_threadgroup,
                                       ::msl::rt::Site site = MSL_SITE()) {
-    (void)flags;
-    (void)order;
-    (void)scope;
-    atomic_detail::Bracket b(site);
+    ::msl::rt::atomic_begin();
+    if ((flags & mem_device) && scope == thread_scope_device) ::msl::rt::atomic_hb_pre(nullptr, 3, order);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    ::msl::rt::atomic_end(site);
 }
 
 }  // namespace metal

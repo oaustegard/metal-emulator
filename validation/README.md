@@ -1,16 +1,22 @@
 # Validation: jobs, Mac runs, comparison, timing model
 
 A job is a JSON file naming a Metal source file, one kernel, a dispatch, input buffers and the outputs to
-record. The same job runs on the Mac (`validation/mac/metal_run.swift`) and in the emulator
-(`validation/run_emulator.py`, `python3 -m metalemu.cli run`). `validation/compare.py` compares the outputs,
-`python3 -m metalemu.timing fit` fits the timing model to the Mac's GPU times.
+record. The same job runs on the Mac (`validation/mac/metal_run.swift`) and in the emulator.
+`validation/compare.py` compares the outputs, `python3 -m metalemu.timing fit` fits the timing model to the
+Mac's GPU times.
+
+Two emulator runners: `python3 -m metalemu.cli run JOB` runs one job and prints its diagnostics and counters (`metalemu time JOB`
+reports the emulator's own wall-clock time, not a GPU prediction). `validation/run_emulator.py JOB|BATCH|DIR ...` runs a batch and
+writes the Mac's output layout (`results.json`, `<job>/<buffer>.bin`, `<job>/report.json` with the line counters the timing model
+reads), so `compare.py` can diff it against the Mac or a reference. Use `run_emulator.py` for anything that is compared or timed.
 
     validation/gen_jobs.py        schema, validator, buffer generators, job generators, references
-    validation/jobs/              79 jobs: calib/ (38 + kernels.metal + reference.json), sweep/ (41)
+    validation/jobs/              job sets: calib/ (38 jobs + kernels.metal + reference.json), sweep/ (41), erisinky/ (23)
     validation/mac/               metal_run.swift, README (what the M5 session runs), check.sh, stub/
     validation/run_emulator.py    runs jobs in the emulator, writes the Mac's output layout plus report.json
     validation/compare.py         per-job comparison, exit status nonzero on mismatch
-    validation/data/metal-calib/  copies of the metal-calib results (experiments d258bc2) the model is fitted to
+    validation/data/metal-calib/  copies of the results of metal-calib (directory `metal-calib` of oaustegard/experiments,
+                                  commit d258bc2) that the model is fitted to
     metalemu/timing.py            the timing model; metalemu/timing_constants.json its constants with provenance
 
 ## Job format `metal-job/1`
@@ -18,22 +24,24 @@ record. The same job runs on the Mac (`validation/mac/metal_run.swift`) and in t
 | field | meaning |
 |---|---|
 | `format` | `"metal-job/1"` |
-| `name` | unique, `[A-Za-z0-9_.-]+`; the directory name under `out/` |
-| `source` | MSL file, relative to the job file (`..` allowed here only) |
+| `name` | unique, `[A-Za-z0-9_.-]+`; the directory name under the `--out` directory |
+| `source` | MSL file, relative to the job file (`..` is allowed in this field only) |
 | `defines` | `{NAME: value}` preprocessor macros (optional) |
-| `language` | MSL version `"3.2"` (optional) |
+| `language` | MSL version such as `"3.2"` or `"4.0"` (optional; the Mac's macOS must know it) |
 | `kernel` | function name |
 | `dispatch` | `{mode: "threads"\|"threadgroups", grid: [x,y,z], threadgroup: [x,y,z]}` |
 | `threadgroup_memory` | `{index: bytes}`, each a multiple of 16, at most 32768 |
-| `buffers` | `{index: spec}`; spec is one of `{file}` (relative, no `..`), `{fill: GEN, count\|bytes, ...}`, `{inline: [[dtype, value], ...]}`, `{hex}` |
+| `buffers` | `{index: spec}`; spec is one of `{file}` (relative, no `..`), `{fill: GEN, count\|bytes, ...}`, `{inline: [[dtype, value], ...]}`, `{hex: "<hex digits of the bytes>"}` (small argument structs) |
 | `outputs` | list of `{buffer, dtype, exact\|(rtol, atol), save_bytes?, check_indices?}` |
 | `timing` | `{enabled: true, warmup: 2, reps: 9, inner: "auto"\|int, target_ms: 20, max_inner: 256}` |
 | `meta` | free-form; the calib jobs record kind, family and parameters here |
 
 Batch `metal-batch/1`: `{format, jobs: [paths or nested batch paths]}`; a directory without `batch.json`
-means every job file in it. Results `metal-results/1` (below). Reference `metal-reference/1`: per job, per
+means every job file in it. `validation/jobs/batch.json` lists calib and sweep (79 jobs); `erisinky/` is run separately
+(it needs a checkout of the erisinky source, see `validation/jobs/erisinky/README.md`). Results `metal-results/1` (below). Reference `metal-reference/1`: per job, per
 output, check values from a CPU reference. `python3 validation/gen_jobs.py check PATH` validates and reports
-every problem at once; `generate` rewrites the job sets; `known --sync-swift` rewrites the table in the Swift tool.
+every problem at once; `generate` rewrites `calib/` and `sweep/` (`erisinky/` is written by `tools/erisinky/run_all.py`); `known --sync-swift FILE`
+rewrites the known-value table (the first words and sha256 of generated buffers) in `metal_run.swift`.
 
 Tolerances: `exact` compares bytes; otherwise `|a-b| <= atol + rtol*|b|`. `save_bytes` limits the bytes written
 to `<job>/<buffer>.bin`; the sha256 always covers the whole buffer, so exact outputs stay checkable.
@@ -51,15 +59,16 @@ All arithmetic is uint32 and wraps. `mix32(x)`: `x ^= x>>16; x *= 0x7feb352d; x 
 | `random_u32` | `rng_u32(seed, i)`, `% mod` if given |
 | `random_f32` | `float(int(r>>8) - 2^23) * 2^-23 * scale`, `r = rng_u32(seed, i)` |
 | `random_f16` | the `random_f32` value rounded to half |
-| `unit_f32` | `float(hash32(i) & 0xFFFF)/65536 - 0.5`, `hash32(i) = ((i*2654435761 ^ >>15)*2246822519) ^ >>13`; metal-calib's fill kernel. First words `bf000000, 3dc11000, bee7a800, 3efb0a00` |
+| `unit_f32` | `float(hash32(i) & 0xFFFF)/65536 - 0.5`; metal-calib's fill kernel. First words `bf000000, 3dc11000, bee7a800, 3efb0a00` |
 | `unit_f16` | `unit_f32` rounded to half |
 
+`hash32(i)` in uint32 arithmetic: `h = i*2654435761; h ^= h>>15; h *= 2246822519; h ^= h>>13`.
 `metal_run --selftest` checks these in Swift; `check.sh` compares the Swift tool's buffer hashes with Python's.
 
-### Timing semantics (same as metal-calib/metal_bench.swift)
+### Timing semantics (as in `metal_bench.swift`, the Swift benchmark of metal-calib)
 
 Functional run on fresh buffers first, then timing: 3 probe reps, `inner = min(max_inner, ceil(target_ms / max(one, 0.05)))`
-dispatches per command buffer, `warmup` + `reps` command buffers. GPU time of a rep = `(gpuEndTime - gpuStartTime)*1000/inner` us.
+(`one` is the median GPU time of one dispatch in ms from the probe; `inner` is 1 if `one >= target_ms`) dispatches per command buffer, `warmup` + `reps` command buffers. GPU time of a rep = `(gpuEndTime - gpuStartTime)*1000/inner` us.
 Reported: median (the figure used), min, p90 (nearest rank), max.
 
 ### `results.json` (`metal-results/1`)
@@ -71,52 +80,61 @@ Status `ok`, `setup_error`, `compile_error` (compiler text verbatim in `error`),
 
 ## Job sets
 
-`calib/` ports metal-calib's 24 kernels: tiny, fill f32/f16, copy (4/64/256 MB), triad (3 sizes), alu f32/f16/u32, tg_alu and tg_copy at
+`calib/` ports the 24 kernels of metal-calib: tiny, fill f32/f16, copy (4/64/256 MB), triad (3 sizes), alu f32/f16/u32, tg_alu and tg_copy at
 workgroup 32..1024, matvec f32/f16 with 1..8 columns. `reference.json` holds the CPU-reference check values: 25 taken from metal-calib's
 cpu_reference.json, 13 closed forms. The three metal-calib Mac runs reproduce all 25 (`compare.py`). `sweep/` has 41 jobs (copy n=2^10..2^26,
-alu with 2^5..2^21 threads, matvec rows 64..4096) that the Mac must run to separate the dispatch cost from memory latency and to pin the cache transition.
+alu with 2^5..2^21 threads, matvec rows 64..4096) that the Mac runs to separate the dispatch cost from memory latency and to pin the cache transition.
+`erisinky/` has 23 decode-kernel jobs of the third-party erisinky engine, generated by `tools/erisinky/run_all.py`; their
+references are in `tools/erisinky/cases.py`, not in `reference.json`.
 
-Finding from running the calib jobs in the emulator (34 of 38, all but the 64/256 MB ones, 2 minutes): 33 match the reference; `calib_alu_f16`
-returns 0.75 where the Mac returns 0.7744. The Mac fuses half `x*a+b` into one rounding; the emulator rounds twice. An emulator fidelity gap, not a job error.
+The emulator runs the calib jobs except the 64 MB and 256 MB variants (34 of 38, about 2 minutes) and all 34 match the reference, including
+`calib_alu_f16`, because half expressions round once per statement as Metal's fused multiply-add does (DESIGN.md, Decisions).
 
 ## Timing model (`metalemu/timing.py`)
+
+`metalemu/timing.py` predicts the GPU time of one dispatch from an emulator report (`python3 -m metalemu.timing predict REPORT.json`);
+`python3 -m metalemu.timing fit` fits its constants to Mac results.
 
 One dispatch inside a pass: `total = dispatch + max(launch, body)`, `body = max(T) + overlap_leak*(sum(T) - max(T))` over the terms
 dram, alu, tg_memory, barriers, collectives, atomics. The DRAM term is `mem_latency + sum(128*lines/efficiency)/bandwidth(S)`, with
 `bandwidth(S) = bw_dram + (bw_cache - bw_dram)/(1 + (S/s0)^p)` for working set S and a stride efficiency `1/(1 + stride_penalty*(lpa-1)/31)`
-from the optional per-buffer counters `simd_accesses`, `simd_lines` (`lpa` = lines per SIMD access). The ALU term weighs ops by kind
+from the optional per-buffer counters `simd_accesses`, `simd_lines` (`lpa` = lines per SIMD access; the emulator does not report these counters). The ALU term weighs ops by kind
 (`fp32`, `fp16`, `conv`, `int`, `transcendental`) and bounds the rate by `min(peak, ilp*chain_rate)` and a serial floor. Launch is
 `threadgroups * tg_launch_ns`. Output: predicted us, per-term breakdown, the binding term, `assumptions`.
 
 Missing counters give `None` for that term and `lower_bound = True`, never zero. Constants without data behind them (c_fp16, c_trans,
 mem_latency_us, latency_ns, tg_bw_gbs, barrier_latency_ns, tg_concurrency, collective_latency_ns, simd_concurrency, atomic_ns) are
 status `prior` in `timing_constants.json`, listed in `prior_terms`, and dropped with `use_priors=False`. Barrier, threadgroup-memory, collective and atomic
-costs are therefore unmeasured; a tgbar job set on the Mac would fix them.
+costs are therefore unmeasured. A set of jobs timing threadgroup barriers on the Mac (not written) would fix them.
 
-Op-count convention (op counts come from the kernel today, not the emulator): ALU instructions per thread; loop counters and address arithmetic count
+Op-count convention (op counts come from `metalemu.timing_calib.analytic`, which derives them from the calib kernels' source; the emulator produces none): ALU instructions per thread; loop counters and address arithmetic count
 as `int`; loads, stores and branches count for nothing; `ilp` is the number of independent chains. Rate constants are tied to this convention and
 must be refitted when the emulator supplies counts.
 
-Counters: `python3 -m metalemu.timing fit --counters DIR` takes counters from `run_emulator.py` output (`<job>/report.json`, MSL_TRACE_LINES on);
-on the 32 calib jobs run, the emulator's threads, threadgroups, simdgroups, barriers and per-buffer line counts equal the analytic ones exactly
-(0 mismatches), so the fit below does not depend on which source is used.
+Counters: `python3 -m metalemu.timing fit --counters DIR` takes counters from `run_emulator.py` output (`<job>/report.json`, which has the
+line counters); without `--counters` it uses `metalemu.timing_calib.analytic`, and the fit below uses those. On the calib jobs run in the
+emulator, its threads, threadgroups, simdgroups, barriers and per-buffer line counts equal the analytic ones exactly (0 mismatches).
+
+Emulator-side workflow: `python3 validation/run_emulator.py --out DIR validation/jobs/calib`, then
+`python3 validation/compare.py DIR validation/jobs/calib/reference.json` for the functional check (or `compare.py DIR MAC_RESULTS_DIR` against a Mac run),
+then `python3 -m metalemu.timing fit --counters DIR` or `predict DIR/<job>/report.json` for timing.
 
 ### The f32 matvec gap
 
 Measured 0.415 ms for the one-column 8192x4096 f32 matvec; the naive roofline (unique bytes over streaming bandwidth) gives about 0.25 ms. Each lane reads
 its own row, so one SIMD load touches 32 lines. The model charges that with `stride_penalty` (fitted 0.63) and lands within 1%. Without the coalescing
-counters it assumes coalesced access and underpredicts by about 35%, which is what the leave-one-family-out row for matvec_f32 shows. The
-emulator reports `simd_accesses`/`simd_lines` only if the detectors add them.
+counters it assumes coalesced access and underpredicts by about 35%, which is the leave-one-family-out row for matvec_f32 below.
 
 ### Fit
 
 Held-out rule, fixed before fitting: within each family, ordered by size, positions 1, 4, 7, ... are held out (13 of 36 cases). Held-out cases are
 neighbours of fitted ones, so this tests interpolation, not unseen kernels; the leave-one-family-out table is the stricter test. The cache-transition constants
-(bw_cache, s0, p) are ill determined: two quite different triples fit equally well.
+(bw_cache, s0, p) are ill determined: two quite different triples fit equally well. The dispatch family is the single `calib_tiny` case, the only
+measurement of the fixed dispatch overhead, so the left-out prediction has no data for it (71% error).
 
 <!-- fit-report:begin (generated by python3 -m metalemu.timing fit --report validation/README.md) -->
 
-Runs fitted against: metal.json, metal-rerun.json (metal-calib, 2026-12-12, M5 Max, macOS 27.2.1). 36 cases: 23 in-sample, 13 held out. Counters are analytic (`metalemu.timing_calib.analytic`), not yet from emulator runs.
+Runs fitted against: metal.json, metal-rerun.json (metal-calib, 2026-12-12, M5 Max, macOS 27.2.1). 36 cases: 23 in-sample, 13 held out. Counters are analytic (`metalemu.timing_calib.analytic`); `--counters DIR` fits emulator-run counters instead, which equal the analytic ones on the calib jobs.
 
 Hold-out rule: Within each family of cases, ordered by size (copy and triad: MB per buffer; threadgroup sweeps: threads per group; matvec: token columns; sweeps: log2 size), the cases at positions 1, 4, 7, ... (0-based) are held out; the rest are in-sample. The rule was fixed before any fit. The first case of every family is in-sample, which keeps the tiny-dispatch and 32-thread-group anchors in the fit.
 

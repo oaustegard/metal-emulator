@@ -103,6 +103,8 @@ def runtime() -> ctypes.CDLL:
                 lib = ctypes.CDLL(str(path), mode=ctypes.RTLD_GLOBAL)
                 lib.msl_dispatch.argtypes = [ctypes.c_char_p, ctypes.POINTER(_Desc)]
                 lib.msl_dispatch.restype = ctypes.c_int
+                lib.msl_dispatch_in.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(_Desc)]
+                lib.msl_dispatch_in.restype = ctypes.c_int
                 lib.msl_last_report_json.argtypes = []
                 lib.msl_last_report_json.restype = ctypes.c_char_p
                 lib.msl_kernel_names_json.argtypes = []
@@ -452,9 +454,14 @@ def symbolize(report: Report) -> Report:
 # ---- libraries ----------------------------------------------------------------------------------
 
 
-def _kernel_table() -> Dict[str, Dict[str, Any]]:
+def _kernel_table(module: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """Kernels by name: those of `module` (a realpath), or, with None, the latest of each name."""
     raw = runtime().msl_kernel_names_json()
-    return {k["name"]: k for k in json.loads(raw or b"[]")}
+    out: Dict[str, Dict[str, Any]] = {}
+    for k in json.loads(raw or b"[]"):  # in registration order
+        if module is None or k.get("module") == module:
+            out[k["name"]] = k
+    return out
 
 
 def checks_flags(checks: Union[None, bool, int, str, Iterable[str]], default: int = CHECK_ALL) -> int:
@@ -509,14 +516,9 @@ class Library:
         rt = runtime()
         self.path = str(Path(module_path).resolve())
         self.default_checks = default_checks
-        before = _kernel_table()
         self._cdll = ctypes.CDLL(self.path)
-        after = _kernel_table()
-        mine = {n: k for n, k in after.items() if n not in before or before[n].get("gen") != k.get("gen")}
-        if self.path in _loaded and not mine:
-            mine = _loaded[self.path]  # dlopen of an already loaded module runs no initialisers
-        _loaded.setdefault(self.path, {}).update(mine)
-        self.kernels: Dict[str, Dict[str, Any]] = dict(_loaded[self.path])
+        # The runtime keys its registry by (module, kernel), so builds of one source coexist.
+        self.kernels: Dict[str, Dict[str, Any]] = _kernel_table(self.path)
         self._rt = rt
 
     def kernel_names(self) -> List[str]:
@@ -616,7 +618,7 @@ class Library:
             desc.workers = int(workers) if workers else 0
             desc.flags = flags
 
-            rc = self._rt.msl_dispatch(name.encode(), ctypes.byref(desc))
+            rc = self._rt.msl_dispatch_in(self.path.encode(), name.encode(), ctypes.byref(desc))
             if rc != 0:
                 msg = _RC_MESSAGES.get(rc, f"error {rc}")
                 report = None

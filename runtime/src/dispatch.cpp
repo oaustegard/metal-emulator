@@ -1,4 +1,5 @@
 // dispatch.cpp — kernel registry, the C ABI for the host, the worker pool.
+#include <dlfcn.h>
 #include <sched.h>
 #include <signal.h>
 #include <unistd.h>
@@ -26,10 +27,12 @@ namespace {
 struct Entry {
     rt::KernelDesc desc;
     uint64_t gen;
+    std::string module;  // realpath of the .so that registered it ("" if unknown)
 };
 
 struct Registry {
     std::mutex mu;
+    // key: module + '\n' + kernel name, so two builds of one source coexist
     std::unordered_map<std::string, Entry> kernels;
     uint64_t gen = 0;
 };
@@ -57,12 +60,20 @@ void register_kernel(const KernelDesc* desc) {
     if (!desc || !desc->name || !desc->thunk) return;
     Registry& r = registry();
     std::lock_guard<std::mutex> lk(r.mu);
-    auto it = r.kernels.find(desc->name);
-    if (it != r.kernels.end())
-        fprintf(stderr, "metalemu: kernel '%s' registered twice (%s:%u, then %s:%u); the later one wins\n",
-                desc->name, it->second.desc.file ? it->second.desc.file : "?", it->second.desc.line,
+    std::string module;
+    Dl_info di;
+    if (dladdr(reinterpret_cast<void*>(desc->thunk), &di) && di.dli_fname) {
+        char* rp = realpath(di.dli_fname, nullptr);
+        module = rp ? rp : di.dli_fname;
+        free(rp);
+    }
+    std::string key = module + '\n' + desc->name;
+    auto it = r.kernels.find(key);
+    if (it != r.kernels.end())  // the same module registering a name twice
+        fprintf(stderr, "metalemu: kernel '%s' registered twice in %s (%s:%u, then %s:%u); the later one wins\n",
+                desc->name, module.c_str(), it->second.desc.file ? it->second.desc.file : "?", it->second.desc.line,
                 desc->file ? desc->file : "?", desc->line);
-    r.kernels[desc->name] = Entry{*desc, ++r.gen};
+    r.kernels[key] = Entry{*desc, ++r.gen, module};
 }
 
 }  // namespace rt
@@ -196,16 +207,38 @@ std::string fail_report(const char* kernel, const rt::KernelDesc& k, const msl_d
 
 extern "C" {
 
-int msl_dispatch(const char* kernel, const msl_dispatch_desc* desc) {
+static int dispatch_kernel(const rt::KernelDesc& k, const msl_dispatch_desc* desc);
+
+// module_path == nullptr: the most recently registered kernel of that name in any module.
+static int dispatch_lookup(const char* module_path, const char* kernel, const msl_dispatch_desc* desc) {
     if (!kernel || !desc) return 4;
     rt::KernelDesc k;
     {
         Registry& r = registry();
         std::lock_guard<std::mutex> lk(r.mu);
-        auto it = r.kernels.find(kernel);
-        if (it == r.kernels.end()) return 1;
-        k = it->second.desc;
+        const Entry* best = nullptr;
+        if (module_path) {
+            char* rp = realpath(module_path, nullptr);
+            std::string m = rp ? rp : module_path;
+            free(rp);
+            auto it = r.kernels.find(m + '\n' + kernel);
+            if (it != r.kernels.end()) best = &it->second;
+        } else {
+            for (auto& kv : r.kernels)
+                if (kv.second.desc.name == std::string(kernel) && (!best || kv.second.gen > best->gen)) best = &kv.second;
+        }
+        if (!best) return 1;
+        k = best->desc;
     }
+    return dispatch_kernel(k, desc);
+}
+
+int msl_dispatch(const char* kernel, const msl_dispatch_desc* desc) { return dispatch_lookup(nullptr, kernel, desc); }
+int msl_dispatch_in(const char* module_path, const char* kernel, const msl_dispatch_desc* desc) {
+    return dispatch_lookup(module_path ? module_path : "", kernel, desc);
+}
+
+static int dispatch_kernel(const rt::KernelDesc& k, const msl_dispatch_desc* desc) {
 
     // ---- sizes ----
     uint64_t tgn = 1;
@@ -247,26 +280,26 @@ int msl_dispatch(const char* kernel, const msl_dispatch_desc* desc) {
         char msg[256];
         if (a.kind == rt::ArgKind::buffer) {
             if (a.index >= desc->nbuffers || !desc->buffers || !desc->buffers[a.index]) {
-                snprintf(msg, sizeof msg, "kernel '%s': buffer(%u) '%s' is not bound", kernel, a.index,
+                snprintf(msg, sizeof msg, "kernel '%s': buffer(%u) '%s' is not bound", k.name, a.index,
                          a.name ? a.name : "");
-                fail_report(kernel, k, desc, msg);
+                fail_report(k.name, k, desc, msg);
                 return 5;
             }
             if (!a.is_pointer && a.pointee_size && desc->buffer_sizes &&
                 desc->buffer_sizes[a.index] < a.pointee_size) {
                 snprintf(msg, sizeof msg,
-                         "kernel '%s': buffer(%u) '%s' holds %llu bytes but the parameter is %u bytes", kernel,
+                         "kernel '%s': buffer(%u) '%s' holds %llu bytes but the parameter is %u bytes", k.name,
                          a.index, a.name ? a.name : "", (unsigned long long)desc->buffer_sizes[a.index],
                          a.pointee_size);
-                fail_report(kernel, k, desc, msg);
+                fail_report(k.name, k, desc, msg);
                 return 6;
             }
         } else if (a.kind == rt::ArgKind::threadgroup) {
             if (a.index >= desc->n_tg_params || !desc->tg_param_sizes || !desc->tg_param_sizes[a.index]) {
                 snprintf(msg, sizeof msg,
                          "kernel '%s': threadgroup(%u) '%s' has no length (pass threadgroup_memory={%u: nbytes})",
-                         kernel, a.index, a.name ? a.name : "", a.index);
-                fail_report(kernel, k, desc, msg);
+                         k.name, a.index, a.name ? a.name : "", a.index);
+                fail_report(k.name, k, desc, msg);
                 return 5;
             }
         }
@@ -320,7 +353,7 @@ const char* msl_kernel_names_json(void) {
         if (!first) out += ",";
         first = false;
         char b[96];
-        out += "{\"name\":" + sched::json_str(k.name);
+        out += "{\"module\":" + sched::json_str(kv->second.module.c_str()) + ",\"name\":" + sched::json_str(k.name);
         snprintf(b, sizeof b, ",\"line\":%u,\"gen\":%llu,\"file\":", k.line, (unsigned long long)kv->second.gen);
         out += b + sched::json_str(k.file) + ",\"args\":[";
         for (uint32_t i = 0; i < k.nargs; i++) {

@@ -493,7 +493,7 @@ def readme_block(rows: list[dict], s: dict, consts: T.Constants, runs, naive: di
     """The generated section of validation/README.md."""
     lines = [REPORT_BEGIN, "", f"Runs fitted against: {', '.join(Path(r).name for r in runs)} (metal-calib, 2026-12-12, M5 Max, macOS 27.2.1). "
              f"{len(rows)} cases: {s['in_sample']['n']} in-sample, {s['held_out']['n']} held out. Counters are analytic "
-             "(`metalemu.timing_calib.analytic`), not yet from emulator runs.", "",
+             "(`metalemu.timing_calib.analytic`); `--counters DIR` fits emulator-run counters instead, which equal the analytic ones on the calib jobs.", "",
              f"Hold-out rule: {HOLDOUT_RULE}", "", "```", format_table(rows), "```", "", "```", format_summary(s), "```", "",
              *(["Leave-one-family-out (fit on every other family, predict this one; the family's own constants are never seen):", "",
                 "```", format_lofo(lofo), "```", ""] if lofo else []),

@@ -991,6 +991,8 @@ void* tg_param(uint32_t index) {
 }
 
 void atomic_begin() { det::atomic_enter(); }
+void atomic_hb_pre(const void* addr, uint32_t op, uint32_t order) { det::hb_pre(addr, op, order); }
+void atomic_hb_post(const void* addr, uint32_t op, uint32_t order) { det::hb_post(addr, op, order); }
 
 void atomic_end(const Site&) {
     Worker* w = tl_worker;

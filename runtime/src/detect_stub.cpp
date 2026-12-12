@@ -133,6 +133,8 @@ void tg_region(void*, size_t, const char*) {}
 void set_current_thread(uint32_t, uint32_t, uint32_t) {}
 void on_threadgroup_barrier(uint32_t) {}
 void on_simdgroup_barrier(uint32_t, uint32_t) {}
+void hb_pre(const void*, uint32_t, uint32_t) {}
+void hb_post(const void*, uint32_t, uint32_t) {}
 void atomic_enter() {}
 void atomic_exit() {}
 

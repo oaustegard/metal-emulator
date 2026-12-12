@@ -8,7 +8,7 @@
 //   simdgroup_matrix.h  simdgroup_float8x8 ..., simdgroup_load/store/multiply
 //   rt.h      the runtime interface (barriers, threadgroup memory, built-ins)
 //
-// Compile with: clang++ -std=c++17 -Xclang -ffloat16-excess-precision=none
+// Compile with: clang++ -std=c++20 -Xclang -ffloat16-excess-precision=standard (metalemu/build.py has the full flag set)
 #pragma once
 #include "rt.h"
 #include "types.h"

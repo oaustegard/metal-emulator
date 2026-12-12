@@ -407,7 +407,10 @@ struct DCtx {
     uint32_t ep;   // device epoch of the threadgroup
     uint32_t tid;
     uint8_t mask;
+    const Worker* hb;  // non-null only when this worker has acquired cross-threadgroup knowledge
 };
+// Happens-before from atomics (see "Happens-before through atomics" below).
+bool hb_covers(const Worker* w, uint32_t tg1, uint32_t ep, uint32_t tid);
 struct DHit {
     bool set = false;
     uint8_t cls = 0;
@@ -441,7 +444,7 @@ void dev_apply(DCell& u, const DCtx& c, bool wr, uint64_t pc, DHits& h, uint64_t
         uint32_t wtid = (wb >> 20) & 0xFFF;
         uint8_t wmask = (wb >> 16) & 0xF;
         bool same_thread = wtg1 == c.tg1 && wtid == c.tid;
-        bool unord = wtg1 != c.tg1 || wep == c.ep;
+        bool unord = wtg1 != c.tg1 ? !(c.hb && hb_covers(c.hb, wtg1, wep, wtid)) : wep == c.ep;
         if ((wmask & m) && !same_thread && unord) {
             DHit* slot = wr ? &h.waw : &h.raw;
             if (!slot->set)
@@ -460,7 +463,9 @@ void dev_apply(DCell& u, const DCtx& c, bool wr, uint64_t pc, DHits& h, uint64_t
             bool other_tg = rtg1 != c.tg1;
             bool same_ctx = !other_tg && rep == c.ep;  // the recorded reader is unordered with us
             if (rmask & m) {
-                if (xtg || other_tg) {
+                if (other_tg && !xtg && c.hb && hb_covers(c.hb, rtg1, rep, rtid)) {
+                    // the one recorded reader is another threadgroup's, and it happens-before us
+                } else if (xtg || other_tg) {
                     // Some reader is in another threadgroup (never ordered). The recorded
                     // one is only that reader if it is itself in another threadgroup.
                     bool known = other_tg;
@@ -511,6 +516,15 @@ void dev_apply(DCell& u, const DCtx& c, bool wr, uint64_t pc, DHits& h, uint64_t
 // ============================================================================
 // Per-worker state
 // ============================================================================
+// A sparse vector clock over threadgroups. Entry {tg1, E, tid} says: every device access of
+// threadgroup tg1-1 made in device epoch < E happens-before us, and so does an access made in epoch
+// == E by thread tid (tid == kAnyTid: none of those). Sorted by tg1.
+constexpr uint32_t kAnyTid = 0xFFFFFFFFu;
+struct CE {
+    uint32_t tg1, E, tid;
+};
+using Clk = std::vector<CE>;
+
 struct BufStat {
     uint64_t rd = 0, wr = 0;
     uint64_t* lr = nullptr;  // bitmap over 128-byte lines of the region
@@ -543,6 +557,10 @@ struct Worker {
     std::unordered_map<DKey, Diag, DKeyHash> diags;
     uint64_t seq = 0, dropped = 0;
     sigjmp_buf* recovery = nullptr;
+    // happens-before knowledge of the running threadgroup (see "Happens-before through atomics")
+    bool hb_on = false;  // T or any P non-empty: the device-race path consults it
+    Clk hb_T;            // known to every thread of the threadgroup (merged at threadgroup_barrier(mem_device))
+    std::unordered_map<uint32_t, Clk> hb_P, hb_seen, hb_rel;  // per thread id
 };
 
 struct TL {
@@ -609,6 +627,95 @@ inline Worker& cur() {
     if (__builtin_expect(w != nullptr && tl.gen == g_gen.load(std::memory_order_relaxed), 1)) return *w;
     return acquire_worker();
 }
+
+
+// ============================================================================
+// Happens-before through atomics (device memory only)
+//
+// Model (a vector clock per threadgroup, over device epochs):
+//  - A threadgroup's device epoch advances at threadgroup_barrier(mem_device). A device access is
+//    identified by (threadgroup, epoch, thread), which is what the shadow cells hold.
+//  - Release: a device-scope fence with order >= release by thread t, or an atomic store/RMW to a
+//    device address with order >= release, snapshots what t can claim: its threadgroup's accesses
+//    from earlier epochs (all threads: ordered by the barrier), t's own accesses of the current epoch
+//    (program order), and every clock t has itself acquired. A fence's snapshot is kept for t; each
+//    later atomic store/RMW of t publishes it (a relaxed write after a release fence releases).
+//    Publishing to a location L joins the snapshot into L's clock (RMW: join, the release sequence
+//    continues; plain store: replace).
+//  - Acquire: an atomic load/RMW of L by t reads L's clock into t's "seen" set; it enters t's
+//    knowledge at once if the operation is acquire or stronger, else at t's next device fence with
+//    order >= acquire. An RMW observes every earlier RMW of L, which the emulator's serial order of
+//    RMWs on one location guarantees.
+//  - t's knowledge covers t's later accesses only; it reaches t's other threads at the next
+//    threadgroup_barrier(mem_device) of the threadgroup (P[t] is merged into T).
+//  - A race between access (X, e, u) and a later access by t in tg C != X is suppressed iff the
+//    knowledge T or P[t] of C covers (X, e, u). Without any atomic synchronisation both are empty
+//    and the check is skipped, so relaxed-only handoffs still report.
+// Only synchronisation actually executed costs anything: clocks hold the threadgroups seen through
+// atomics, so a kernel whose threadgroups all hand off through one counter (N threadgroups) pays
+// O(N) per release/acquire, O(N^2) in total.
+// Limits: fences/atomics of threadgroup scope or on threadgroup memory do not create edges;
+// consume is treated as acquire; a failed CAS is treated as a successful one for the release half.
+// ============================================================================
+std::mutex g_hb_mu;
+std::unordered_map<uintptr_t, Clk> g_hb_loc;
+
+void clk_join(Clk& a, const Clk& b) {
+    if (b.empty()) return;
+    Clk out;
+    out.reserve(a.size() + b.size());
+    size_t i = 0, j = 0;
+    while (i < a.size() || j < b.size()) {
+        if (j == b.size() || (i < a.size() && a[i].tg1 < b[j].tg1)) out.push_back(a[i++]);
+        else if (i == a.size() || b[j].tg1 < a[i].tg1) out.push_back(b[j++]);
+        else {
+            CE x = a[i++], y = b[j++];
+            if (y.E > x.E) x = y;
+            else if (y.E == x.E && y.tid != x.tid) x.tid = kAnyTid;
+            out.push_back(x);
+        }
+    }
+    a.swap(out);
+}
+
+inline bool clk_covers(const Clk& c, uint32_t tg1, uint32_t ep, uint32_t tid) {
+    size_t lo = 0, hi = c.size();
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (c[mid].tg1 < tg1) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == c.size() || c[lo].tg1 != tg1) return false;
+    return ep < c[lo].E || (ep == c[lo].E && tid == c[lo].tid);
+}
+
+bool hb_covers(const Worker* w, uint32_t tg1, uint32_t ep, uint32_t tid) {
+    if (clk_covers(w->hb_T, tg1, ep, tid)) return true;
+    auto it = w->hb_P.find(std::min<uint32_t>(w->tid, 0xFFF));
+    return it != w->hb_P.end() && clk_covers(it->second, tg1, ep, tid);
+}
+
+void hb_refresh(Worker& w) { w.hb_on = !w.hb_T.empty() || !w.hb_P.empty(); }
+
+Clk hb_snapshot(Worker& w, uint32_t t) {
+    Clk c = w.hb_T;
+    auto it = w.hb_P.find(t);
+    if (it != w.hb_P.end()) clk_join(c, it->second);
+    Clk own{CE{w.tg + 1, w.dev_epoch, t}};
+    clk_join(c, own);
+    return c;
+}
+
+inline bool hb_device_addr(const void* addr) {
+    uint16_t id = lookup((uintptr_t)addr);
+    return id && id != kAmbiguous && g_regions[id].kind == R_BUFFER;
+}
+inline bool hb_enabled(Worker& w) {
+    return g_active.load(std::memory_order_relaxed) && (g_flags & MSL_CHECK_RACES) && w.in_tg;
+}
+constexpr uint32_t kOrdRelease = 3;
+inline bool ord_release(uint32_t o) { return o >= kOrdRelease; }
+inline bool ord_acquire(uint32_t o) { return o == 1 || o == 2 || o >= 4; }
 
 Diag* find_or_add(Worker& w, const DKey& k, bool* created) {
     auto it = w.diags.find(k);
@@ -826,6 +933,7 @@ void device_race(Worker& w, Region& R, const Binding& b, uintptr_t a, unsigned n
     c.tg1 = w.tg + 1;
     c.ep = w.dev_epoch;
     c.tid = std::min<uint32_t>(w.tid, 0xFFF);
+    c.hb = w.hb_on ? &w : nullptr;
     uint64_t off = a - R.lo;
     uint64_t w0 = off >> 2, w1 = (off + n - 1) >> 2;
     DHits h;
@@ -1291,6 +1399,10 @@ void begin_dispatch(const DispatchInfo& info) {
     g_active.store(false);
     release_dispatch_state();  // leftovers from a dispatch that never ended
     g_gen.fetch_add(1);
+    {
+        std::lock_guard<std::mutex> hk(g_hb_mu);
+        g_hb_loc.clear();
+    }
     g_flags = info.flags;
     g_kernel = info.kernel ? info.kernel : "";
     for (int i = 0; i < 3; i++) {
@@ -1338,6 +1450,11 @@ void begin_threadgroup(uint32_t tg_linear, void* arena, size_t arena_size, size_
     w.nthreads = nthreads;
     w.atomic_depth = 0;
     w.tg_epoch = w.dev_epoch = 1;
+    w.hb_on = false;
+    w.hb_T.clear();
+    w.hb_P.clear();
+    w.hb_seen.clear();
+    w.hb_rel.clear();
     w.tid = w.sg = w.lane = 0;
     w.se.assign((size_t)(nthreads + 31) / 32 + 1, 1);
     w.nregions = 0;
@@ -1395,7 +1512,13 @@ void set_current_thread(uint32_t tid_in_tg, uint32_t simdgroup, uint32_t lane) {
 void on_threadgroup_barrier(uint32_t flags) {
     Worker& w = cur();
     if (flags & rt::MEM_THREADGROUP) w.tg_epoch++;
-    if (flags & rt::MEM_DEVICE) w.dev_epoch++;
+    if (flags & rt::MEM_DEVICE) {
+        w.dev_epoch++;
+        if (!w.hb_P.empty()) {  // knowledge any thread acquired now holds for the whole threadgroup
+            for (auto& kv : w.hb_P) clk_join(w.hb_T, kv.second);
+            w.hb_P.clear();
+        }
+    }
 }
 
 void on_simdgroup_barrier(uint32_t simdgroup, uint32_t flags) {
@@ -1403,6 +1526,59 @@ void on_simdgroup_barrier(uint32_t simdgroup, uint32_t flags) {
     if (!(flags & rt::MEM_THREADGROUP)) return;
     if (simdgroup >= w.se.size()) w.se.resize(simdgroup + 1, 1);
     w.se[simdgroup]++;
+}
+
+
+void hb_pre(const void* addr, uint32_t op, uint32_t order) {
+    Worker& w = cur();
+    if (!hb_enabled(w)) return;
+    const uint32_t t = std::min<uint32_t>(w.tid, 0xFFF);
+    if (op == 3) {  // device-scope device fence
+        if (ord_release(order)) w.hb_rel[t] = hb_snapshot(w, t);
+        if (ord_acquire(order)) {
+            auto it = w.hb_seen.find(t);
+            if (it != w.hb_seen.end() && !it->second.empty()) {
+                clk_join(w.hb_P[t], it->second);
+                hb_refresh(w);
+            }
+        }
+        return;
+    }
+    if ((op != 1 && op != 2) || !hb_device_addr(addr)) return;
+    Clk pub;
+    if (ord_release(order)) {
+        pub = hb_snapshot(w, t);
+    } else {
+        auto it = w.hb_rel.find(t);
+        if (it != w.hb_rel.end()) pub = it->second;
+    }
+    std::lock_guard<std::mutex> lk(g_hb_mu);
+    if (op == 2) {
+        if (!pub.empty()) clk_join(g_hb_loc[(uintptr_t)addr], pub);
+    } else if (pub.empty()) {
+        g_hb_loc.erase((uintptr_t)addr);
+    } else {
+        g_hb_loc[(uintptr_t)addr] = std::move(pub);
+    }
+}
+
+void hb_post(const void* addr, uint32_t op, uint32_t order) {
+    if (op != 0 && op != 2) return;
+    Worker& w = cur();
+    if (!hb_enabled(w) || !hb_device_addr(addr)) return;
+    Clk got;
+    {
+        std::lock_guard<std::mutex> lk(g_hb_mu);
+        auto it = g_hb_loc.find((uintptr_t)addr);
+        if (it == g_hb_loc.end()) return;
+        got = it->second;
+    }
+    const uint32_t t = std::min<uint32_t>(w.tid, 0xFFF);
+    if (ord_acquire(order)) {
+        clk_join(w.hb_P[t], got);
+        hb_refresh(w);
+    }
+    clk_join(w.hb_seen[t], got);
 }
 
 void atomic_enter() { cur().atomic_depth++; }

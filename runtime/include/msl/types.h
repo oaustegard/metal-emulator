@@ -4,7 +4,7 @@
 // Everything a kernel sees lives in namespace metal. Internals live in
 // metal::detail and are not part of the contract.
 //
-// Build with: clang++ -std=c++17 -Xclang -ffloat16-excess-precision=none
+// Build with: clang++ -std=c++20 -Xclang -ffloat16-excess-precision=standard (metalemu/build.py has the full flag set)
 // (half arithmetic then rounds to half after every operation, as the GPU's half
 // ALU does). Recommended for kernels: -fwrapv (MSL integers wrap), and
 // -ffp-contract=fast -march=native for speed.

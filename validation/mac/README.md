@@ -1,7 +1,9 @@
 # Running the validation jobs on the Mac
 
-For the Claude Code session on Oskar's M5 Max (macOS 15+, Apple silicon, Xcode command line tools). Nothing here needs network
-access. The repo is `metal-emulator`; paths below are relative to its root.
+For the Claude Code session on Oskar's M5 Max (Apple silicon, Xcode command line tools, Python 3 with numpy). The tool builds on
+macOS 15; jobs with `language` `"4.0"` (the erisinky set) need a macOS that knows Metal 4 (macOS 26 or later), otherwise they are
+recorded as `setup_error`. Nothing here needs network access except cloning erisinky for that set. The repo is `metal-emulator`;
+paths below are relative to its root.
 
 ## What to run
 
@@ -12,9 +14,13 @@ access. The repo is `metal-emulator`; paths below are relative to its root.
     D=validation/results/$(date +%F)-m5max
     ./validation/mac/metal_run --out $D validation/jobs
 
-`validation/jobs` is the batch of all 79 jobs (calib 38, sweep 41). It takes a few minutes and needs the GPU to itself:
-close other GPU-heavy apps. If the experiments repo is checked out, take its lease:
-`python3 -m _lib.gpulease run --exclusive --name metal-emu -- ./validation/mac/metal_run --out $D validation/jobs`.
+`validation/jobs` is the batch of 79 jobs (calib 38, sweep 41); it does not include the erisinky set. It takes a few minutes and needs the
+GPU to itself: close other GPU-heavy apps. If `oaustegard/experiments` is checked out, run from its root to take its GPU lease:
+`python3 -m _lib.gpulease run --exclusive --name metal-emu -- <metal-emulator path>/validation/mac/metal_run --out $D <metal-emulator path>/validation/jobs`.
+
+The erisinky set is a second batch. Clone erisinky as described in `validation/jobs/erisinky/README.md`, then:
+
+    ./validation/mac/metal_run --out $D-erisinky validation/jobs/erisinky
 
 A job that fails to compile, build a pipeline or run is recorded (compiler text verbatim) and the batch goes on. Exit status 0 means every
 job is ok, 3 means some failed (the results are still complete), anything else is a tool problem: report the message.
@@ -28,15 +34,15 @@ Other options: `--list`, `--only a,b`, `--dry-run` (writes buffer hashes only, n
 
 ## What to commit back
 
-Under `validation/results/<date>-m5max/`: `results.json` and every `<job>/<buffer>.bin`. Do not commit the `metal_run` binary.
-Commit to main with the message "Mac results <date> m5max"; add the optional directories the same way.
+Under `validation/results/<date>-m5max/`: `results.json` and every `<job>/<buffer>.bin`. Do not commit the `metal_run` binary or the
+erisinky checkout. Commit to main with the message "Mac results <date> m5max"; add the optional and erisinky directories the same way.
 
-## Then, still on the Mac
+## Then, on the Mac
 
     python3 validation/compare.py $D validation/jobs/calib/reference.json     # expect 0 fail
-    python3 -m metalemu.timing fit --runs $D/results.json
+    PYTHONPATH=. python3 -m metalemu.timing fit --runs $D/results.json
 
-and paste both outputs, and `results.json`'s `device` field, into the reply.
+Commit the outputs of both commands, and `results.json`'s `device` field, in a file `validation/results/<date>-m5max/summary.txt`.
 
 ## Without a Mac
 

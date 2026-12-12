@@ -1,8 +1,8 @@
 """Emulator false positives and gaps found by running third-party kernels (tools/erisinky).
 
-Each test is a minimal standalone reproduction of something the emulator reports or does wrongly on
-code that is correct on hardware. They are xfail (strict) with the reason; when the emulator is fixed
-the strict xfail turns into a failure that says to remove the marker.
+Each test is a minimal standalone reproduction of something the emulator reported or did wrongly on
+code that is correct on hardware. Fixed ones are plain tests; a new one is added as strict xfail
+until fixed.
 """
 from pathlib import Path
 
@@ -32,11 +32,7 @@ def test_last_tg_idiom_computes_the_sum(lasttg):
     assert s == sum(range(1, 17))
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "false positive: cross-threadgroup device race (RAW) on the partials of the last-threadgroup-done idiom. "
-    "DESIGN.md 'Detector blind spots': atomic fences are not modelled as release/acquire, so a "
-    "flag-and-fence handoff between threadgroups is reported as a race. Seen in erisinky k_mv (post=1), "
-    "k_ctrl_apply and k_attn (kernels.metal last_tg)."))
 def test_last_tg_idiom_reports_no_race(lasttg):
+    """The fence + atomic counter handoff is a release/acquire edge (detect.cpp, "Happens-before through atomics")."""
     rep, _ = _run(lasttg)
     assert not rep.of_kind("race"), rep.format()

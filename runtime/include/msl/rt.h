@@ -104,6 +104,11 @@ MSL_RT_API void* tg_param(uint32_t index);
 // accesses inside, and atomic_end is a scheduler yield point.
 MSL_RT_API void atomic_begin();
 MSL_RT_API void atomic_end(const Site& site);
+// Happens-before edges through atomics, for the device-race detector (docs/DESIGN.md "Device races").
+// op: 0 load, 1 store, 2 read-modify-write, 3 device-scope device fence; order is metal::memory_order.
+// atomic_hb_pre runs before the operation (release half), atomic_hb_post after it (acquire half).
+MSL_RT_API void atomic_hb_pre(const void* addr, uint32_t op, uint32_t order);
+MSL_RT_API void atomic_hb_post(const void* addr, uint32_t op, uint32_t order);
 
 // ---- unsupported features ---------------------------------------------------
 // Records an `unsupported` diagnostic and aborts the dispatch.
@@ -163,6 +168,11 @@ enum {
 // nonzero when it could not start (unknown kernel, bad sizes). The report of
 // the last dispatch on this OS thread stays valid until the next dispatch.
 int msl_dispatch(const char* kernel, const msl_dispatch_desc* desc);
+// Like msl_dispatch, but resolves `kernel` among the kernels registered by the module at
+// `module_path` (the .so, as passed to dlopen; compared by realpath), so a checked and a fast build
+// of one source can be loaded together. msl_dispatch alone takes the most recently registered
+// kernel of that name over all modules. Returns 1 when that module has no such kernel.
+int msl_dispatch_in(const char* module_path, const char* kernel, const msl_dispatch_desc* desc);
 const char* msl_last_report_json(void);
 const char* msl_kernel_names_json(void);  // [{"name":..,"args":[ArgDesc...]}, ...]
 

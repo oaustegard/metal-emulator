@@ -33,6 +33,12 @@ void set_recovery(sigjmp_buf* jb);
 void install_fault_handler();
 void prepare_thread();  // sigaltstack for the calling thread
 
+// Happens-before from atomics (device-race detector). op: 0 load, 1 store, 2 read-modify-write,
+// 3 device-scope device fence; order is metal::memory_order. hb_pre runs before the operation
+// (release half: publishes the thread's knowledge), hb_post after it (acquire half).
+void hb_pre(const void* addr, uint32_t op, uint32_t order);
+void hb_post(const void* addr, uint32_t op, uint32_t order);
+
 // Compiler flags the checked flavour needs (not obvious: `trace-loads,trace-stores`
 // alone instruments nothing in clang 18; a coverage type is required).
 inline const char* sancov_flags() { return "-fsanitize-coverage=func,trace-loads,trace-stores"; }
