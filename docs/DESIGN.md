@@ -69,15 +69,14 @@ kernel.metal ──rewrite.py──▶ kernel.cpp ──clang++──▶ kernel.
   Metal's fused half multiply-add (`x*a+b` rounds once; `calib_alu_f16` matches
   the Mac bit for bit). A long half expression with several operations can
   differ from the GPU's per-operation rounding. `bfloat` is `__bf16`.
-- `tanh` reproduces an Apple GPU overflow: an M5 Max returns 0.0 for
-  `tanh(44)` and NaN for every argument from 45 up, in fast and safe math
-  alike, while negative arguments are correct. The emulator models this as
-  `(e^2x - 1) * rcp(e^2x + 1)` with flush to zero: when `e^2x` overflows to
-  inf the result is NaN, and when the reciprocal is subnormal the result is
-  0. Below that band it uses libm's `tanhf`. `erisinky_moe_gu` hits it, and
-  the emulator then matches the Mac on all 11,712 output elements, NaNs
-  included. Only those two probe points bound the band edges; `half`
-  arguments go through the same float path, which the Mac has not confirmed.
+- `tanh` reproduces an Apple GPU overflow measured on the M5 Max reference
+  machine: `tanh(44)` returns 0.0 and every argument from 45 up returns NaN,
+  with and without Metal's fast-math option; negative arguments are correct.
+  For arguments above 40 the emulator computes `(e^2x - 1) * rcp(e^2x + 1)`
+  with flush to zero, which is NaN where `e^2x` overflows to inf and 0 where
+  the reciprocal is subnormal; elsewhere it uses libm's `tanhf`. The band
+  edges rest on the two measured arguments, 44 and 45, and `half` arguments
+  (which take the same float path) were not measured on the Mac.
 - Unsuffixed floating literals become `float` (the rewriter appends `f`): MSL
   has no `double`.
 - Every thread of a threadgroup is a fiber with its own stack. A thread runs
@@ -85,7 +84,7 @@ kernel.metal ──rewrite.py──▶ kernel.cpp ──clang++──▶ kernel.
   cooperative matrix operation, atomic), then the scheduler runs the next. A
   thread that finishes without reaching one hands its stack to the next
   thread, so a kernel with no synchronisation costs about a function call per
-  thread. The scheduler needs no static analysis to find barrier-free kernels.
+  thread.
 - Threadgroups run one at a time per worker OS thread, spread over N workers
   (default: CPU count; `workers=1` is deterministic).
 - Device pointers are real host pointers. A buffer holding the address of
