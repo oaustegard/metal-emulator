@@ -1,0 +1,16 @@
+[project]
+name = "metalemu"
+version = "0.1.0"
+description = "Run Metal Shading Language compute kernels on a CPU, find their bugs, predict their M5 Max runtime"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+[project.scripts]
+metalemu = "metalemu.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "slow: takes more than ~10 s",
+  "erisinky: needs the jailed erisinky checkout (METALEMU_ERISINKY)",
+]
