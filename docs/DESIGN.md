@@ -24,8 +24,11 @@ kernel.metal ──rewrite.py──▶ kernel.cpp ──clang++──▶ kernel.
 2. `metalemu/build.py` compiles it with clang++ into a shared module, cached by
    a hash of the rewritten source, the flags and the runtime headers under `~/.cache/metalemu`
    (WP-B). Two flavours: `fast` (no instrumentation) and `checked`
-   (`-fsanitize-coverage=trace-loads,trace-stores`, whose callbacks feed the
-   detectors). The module links `libmslrt.so` dynamically, so every module
+   (`-fsanitize-coverage=func,trace-loads,trace-stores`, whose load and store
+   callbacks feed the detectors; without a coverage type such as `func` clang
+   emits no hooks). Both build with `-fwrapv -fno-strict-aliasing
+   -fno-math-errno`, because erisinky reads `uchar` data through `uint*` and
+   `half4*` casts. The module links `libmslrt.so` dynamically, so every module
    loaded in a process shares one runtime and one registry of buffer address
    ranges (the detectors' region registry).
 3. `libmslrt.so` (WP-C, WP-D) holds the fiber scheduler, the dispatch loop,
@@ -90,8 +93,9 @@ kernel.metal ──rewrite.py──▶ kernel.cpp ──clang++──▶ kernel.
 - **Threadgroup memory** comes from a per-threadgroup arena (runtime
   functions live in namespace `msl::rt`, declared in `msl/rt.h`): the rewriter turns
   `threadgroup T name[N];` into a reference bound to `rt::tg_alloc(size,
-  align, site)`, which returns the same storage for the same site within one
-  threadgroup instance. The arena is filled with a poison pattern at threadgroup
+  align, name, site)`, which returns the same storage for the same (site,
+  name, size) within one threadgroup instance; a template helper instantiated
+  for two types shares a site. The arena is filled with a poison pattern at threadgroup
   start (Metal does not zero it). Exceeding 32 KiB is a diagnostic.
   `[[threadgroup(i)]]` parameters get `rt::tg_param(i)`, sized by the host.
 - **Memory order**: the threads of one threadgroup run sequentially on one
