@@ -22,6 +22,11 @@ The erisinky set is a second batch. Clone erisinky as described in `validation/j
 
     ./validation/mac/metal_run --out $D-erisinky validation/jobs/erisinky
 
+The probes are a third batch: small jobs whose answer decides an emulator semantic Apple does not document (half
+multiply-add rounding, the type of `half4 * float`, integer division by zero and `INT_MIN / -1`):
+
+    ./validation/mac/metal_run --out $D-probes validation/jobs/probes
+
 A job that fails to compile, build a pipeline or run is recorded (compiler text verbatim) and the batch goes on. Exit status 0 means every
 job is ok, 3 means some failed (the results are still complete), anything else is a tool problem: report the message.
 
