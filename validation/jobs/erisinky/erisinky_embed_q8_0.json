@@ -1,0 +1,53 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_embed_q8_0",
+ "description": "2 tokens through the q8_0 embedding row + RMSNorm(token_embd_norm)",
+ "source": "erisinky/src/kernels.metal",
+ "language": "4.0",
+ "kernel": "k_embed",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   2,
+   1,
+   1
+  ],
+  "threadgroup": [
+   256,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "file": "data/erisinky_embed_q8_0.b0.bin"
+  },
+  "1": {
+   "file": "data/erisinky_embed_q8_0.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_embed_q8_0.b2.bin"
+  },
+  "5": {
+   "hex": "00100000000000009009000000200000000000004012000001000000bd378635"
+  },
+  "6": {
+   "file": "data/erisinky_embed_q8_0.b6.bin"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "rtol": 0.0001,
+   "atol": 1e-05
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

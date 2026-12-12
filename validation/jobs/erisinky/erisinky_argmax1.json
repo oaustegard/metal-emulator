@@ -1,0 +1,43 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_argmax1",
+ "description": "stage 1 of the logits argmax: 4 TGs x 1024 threads over 70000 logits, simd_max/simd_min, a planted tie",
+ "source": "erisinky/src/kernels.metal",
+ "language": "4.0",
+ "kernel": "k_argmax1",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   4,
+   1,
+   1
+  ],
+  "threadgroup": [
+   1024,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "2": {
+   "file": "data/erisinky_argmax1.b2.bin"
+  },
+  "5": {
+   "hex": "0000000070110100b01101000400000002000000000000000000000000000000"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "u32",
+   "exact": true
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

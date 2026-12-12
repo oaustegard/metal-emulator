@@ -1,0 +1,46 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_argmax2",
+ "description": "stage 2: 32 lanes merge the 4 partials; the tied maximum resolves to the lowest index",
+ "source": "erisinky/src/kernels.metal",
+ "language": "4.0",
+ "kernel": "k_argmax2",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   1,
+   1,
+   1
+  ],
+  "threadgroup": [
+   32,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "2": {
+   "file": "data/erisinky_argmax2.b2.bin"
+  },
+  "5": {
+   "hex": "0000000070110100b01101000400000002000000000000000000000000000000"
+  },
+  "6": {
+   "file": "data/erisinky_argmax2.b6.bin"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 6,
+   "dtype": "i32",
+   "exact": true
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

@@ -1,0 +1,47 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_mix",
+ "description": "block attention residuals: depth softmax over 4 sources x 3 queries, RMSNorm epilogues; identity job",
+ "source": "erisinky/src/kernels.metal",
+ "language": "4.0",
+ "kernel": "k_mix",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   2,
+   1,
+   1
+  ],
+  "threadgroup": [
+   768,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "1": {
+   "file": "data/erisinky_mix.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_mix.b2.bin"
+  },
+  "5": {
+   "hex": "0400000003000000000000004009000080120000c01b0000000000000000000000000000805c0000c0650000006f00000000000000900000ffffffff00900000ffffffffbd3786350000000000940000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000000000000100000001000000402e00000000000000000000000000000000000000000000ffffffff40780000000000000000000000000000ffffffffffffffffffffffffffffffffbd37863500000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "rtol": 0.001,
+   "atol": 2e-05
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

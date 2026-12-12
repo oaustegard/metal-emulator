@@ -1,0 +1,50 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_moe_gu",
+ "description": "MoE gate/up (Q4_K) + SiTU for 8 experts, rows 0..15 of each (grid x=4 of the real 288)",
+ "source": "erisinky/src/kernels.metal",
+ "language": "4.0",
+ "kernel": "k_moe_gu",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   4,
+   8,
+   1
+  ],
+  "threadgroup": [
+   128,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "file": "data/erisinky_moe_gu.b0.bin"
+  },
+  "1": {
+   "file": "data/erisinky_moe_gu.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_moe_gu.b2.bin"
+  },
+  "5": {
+   "hex": "00000000000000004009000000000000ffffffffffffffff00000000bd37863500000000000000000051000010050000800900000000803f0000c04000008040000000000000000000000000000000000000000000000000ffffffff0000000000000000000000000000000000000000"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "rtol": 0.002,
+   "atol": 2e-05
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

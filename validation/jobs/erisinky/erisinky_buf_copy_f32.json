@@ -1,0 +1,46 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_buf_copy_f32",
+ "description": "arena -> external copy of 1500 words (bit-exact)",
+ "source": "erisinky/src/kernels.metal",
+ "language": "4.0",
+ "kernel": "k_buf_copy_f32",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   6,
+   1,
+   1
+  ],
+  "threadgroup": [
+   256,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "2": {
+   "file": "data/erisinky_buf_copy_f32.b2.bin"
+  },
+  "5": {
+   "hex": "6400000014000000dc05000000000000"
+  },
+  "8": {
+   "file": "data/erisinky_buf_copy_f32.b8.bin"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 8,
+   "dtype": "u32",
+   "exact": true
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

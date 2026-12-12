@@ -1,0 +1,47 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_norm",
+ "description": "RMSNorm from precomputed partial sums, 3 jobs x 2 tokens",
+ "source": "erisinky/src/kernels.metal",
+ "language": "4.0",
+ "kernel": "k_norm",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   3,
+   2,
+   1
+  ],
+  "threadgroup": [
+   256,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "1": {
+   "file": "data/erisinky_norm.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_norm.b2.bin"
+  },
+  "5": {
+   "hex": "0009000048000000bd3786350009000000000000c036000000000000806d0000401200000049000000240000c06e000080240000405b0000004800000070000000000000000000000000000000000000"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "rtol": 0.0001,
+   "atol": 1e-05
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

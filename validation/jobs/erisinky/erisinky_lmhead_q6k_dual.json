@@ -1,0 +1,59 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_lmhead_q6k_dual",
+ "description": "Q6_K LM head, one weight read for two inputs, 61 vocabulary rows",
+ "source": "erisinky/src/kernels.metal",
+ "language": "4.0",
+ "kernel": "k_lmhead_q6k_dual_f32",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   8,
+   1,
+   1
+  ],
+  "threadgroup": [
+   128,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "file": "data/erisinky_lmhead_q6k_dual.b0.bin"
+  },
+  "2": {
+   "file": "data/erisinky_lmhead_q6k_dual.b2.bin"
+  },
+  "5": {
+   "hex": "0000000000000000620700003d00000000090000000000004009000000000000"
+  },
+  "8": {
+   "file": "data/erisinky_lmhead_q6k_dual.b8.bin"
+  },
+  "9": {
+   "file": "data/erisinky_lmhead_q6k_dual.b9.bin"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "rtol": 0.001,
+   "atol": 1e-05
+  },
+  {
+   "buffer": 9,
+   "dtype": "f32",
+   "rtol": 0.001,
+   "atol": 1e-05
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

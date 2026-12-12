@@ -1,0 +1,47 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_topk_trunc",
+ "description": "top-8 of 128 sigmoid router scores, one simdgroup (opt_topk=6, damp 50%)",
+ "source": "erisinky/src/kernels.metal",
+ "language": "4.0",
+ "kernel": "k_topk",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   1,
+   1,
+   1
+  ],
+  "threadgroup": [
+   32,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "1": {
+   "file": "data/erisinky_topk_trunc.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_topk_trunc.b2.bin"
+  },
+  "5": {
+   "hex": "0000000000020000c000000000000000ffffffffffffffff00000000bd37863500000000000000000000000000000000000000000000e03f0000c04000008040000000000000000000000000000000000000000000000000ffffffff0000000000000000060000000032000000000000"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "rtol": 0.001,
+   "atol": 1e-05
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

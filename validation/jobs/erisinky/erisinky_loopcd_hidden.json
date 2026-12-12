@@ -1,0 +1,44 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_loopcd_hidden",
+ "description": "extrapolation h + omega (h - h_ref), 2304 elements, guarded tail",
+ "source": "erisinky/src/kernels.metal",
+ "language": "4.0",
+ "kernel": "k_loopcd_hidden",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   9,
+   1,
+   1
+  ],
+  "threadgroup": [
+   256,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "2": {
+   "file": "data/erisinky_loopcd_hidden.b2.bin"
+  },
+  "5": {
+   "hex": "0000000020090000000900003333b33e"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "rtol": 1e-05,
+   "atol": 1e-06
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

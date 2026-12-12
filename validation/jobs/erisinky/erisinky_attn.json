@@ -1,0 +1,68 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_attn",
+ "description": "decode attention: 70 keys in 2 splits x 8 kv heads (3 q heads each), own K/V conv, sink, rel bias, last-split combine",
+ "source": "erisinky/src/kernels.metal",
+ "language": "4.0",
+ "kernel": "k_attn",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   2,
+   8,
+   1
+  ],
+  "threadgroup": [
+   128,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "1": {
+   "file": "data/erisinky_attn.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_attn.b2.bin"
+  },
+  "3": {
+   "file": "data/erisinky_attn.b3.bin"
+  },
+  "4": {
+   "file": "data/erisinky_attn.b4.bin"
+  },
+  "5": {
+   "hex": "450000004600000000000000000000005000000000000000004001000000000000000000400c000080100000c014000080160000ffffffffffffffff582f000080360000c0760000000000004030000000b700006666a63f280000000200000000000000d81600001823000000000000000000000000000000280000800000000000000000000000"
+  },
+  "7": {
+   "file": "data/erisinky_attn.b7.bin"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "rtol": 0.002,
+   "atol": 5e-05
+  },
+  {
+   "buffer": 4,
+   "dtype": "f32",
+   "rtol": 1e-05,
+   "atol": 1e-06
+  },
+  {
+   "buffer": 3,
+   "dtype": "f16",
+   "rtol": 0.002,
+   "atol": 0.001
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

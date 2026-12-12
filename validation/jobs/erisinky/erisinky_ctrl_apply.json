@@ -1,0 +1,50 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_ctrl_apply",
+ "description": "loop controller apply: 8 lanes/channel shuffles, per-TG sum of squares, last threadgroup normalizes (job 0)",
+ "source": "erisinky/src/kernels.metal",
+ "language": "4.0",
+ "kernel": "k_ctrl_apply",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   72,
+   2,
+   1
+  ],
+  "threadgroup": [
+   256,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "1": {
+   "file": "data/erisinky_ctrl_apply.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_ctrl_apply.b2.bin"
+  },
+  "5": {
+   "hex": "020000000009000000000000000000000000000080120000000000000025000000000000008004000026000080380000000012000000000040090000c01b000000000000802500000000090000800d00402f000040390000ffffffff010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "7": {
+   "file": "data/erisinky_ctrl_apply.b7.bin"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "rtol": 0.001,
+   "atol": 2e-05
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}

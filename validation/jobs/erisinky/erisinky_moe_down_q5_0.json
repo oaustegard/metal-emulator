@@ -1,0 +1,59 @@
+{
+ "format": "metal-job/1",
+ "name": "erisinky_moe_down_q5_0",
+ "description": "MoE down projection (Q5_0) over 7 experts + 1 disabled slot, rows 0..7 (grid 2 of the real 576)",
+ "source": "erisinky/src/kernels.metal",
+ "language": "4.0",
+ "kernel": "k_moe_down",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   2,
+   1,
+   1
+  ],
+  "threadgroup": [
+   64,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "file": "data/erisinky_moe_down_q5_0.b0.bin"
+  },
+  "1": {
+   "file": "data/erisinky_moe_down_q5_0.b1.bin"
+  },
+  "2": {
+   "file": "data/erisinky_moe_down_q5_0.b2.bin"
+  },
+  "4": {
+   "file": "data/erisinky_moe_down_q5_0.b4.bin"
+  },
+  "5": {
+   "hex": "00000000000000000000000000000000ffffffffffffffff00000000bd37863500000000000000000000000000000000400000000000803f0000c040000080400000000000000000c01800001803000005000000c02d0000802400000000000000000000000000000000000000000000"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "rtol": 0.002,
+   "atol": 2e-05
+  },
+  {
+   "buffer": 4,
+   "dtype": "f32",
+   "rtol": 0.002,
+   "atol": 2e-05
+  }
+ ],
+ "meta": {
+  "erisinky": {
+   "repo": "https://github.com/djkz/erisinky",
+   "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
+   "source_relative_to": "erisinky checkout root"
+  }
+ }
+}
