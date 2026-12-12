@@ -1,0 +1,206 @@
+# Mac validation summary, 2026-12-12, m5max (macOS 27.2.1 build 26B131)
+
+## Comparison: calib+sweep results vs calib reference
+candidate: validation/results/2026-12-12-m5max (Apple M5 Max)
+reference: reference.json (reference values)
+job                            buf dtype basis             compared    bad   max abs   max rel  verdict
+-------------------------------------------------------------------------------------------------------
+calib_tiny                       1   f32 1 checks                 1      0         0         -  PASS
+calib_fill_f32                   1   f32 3 checks                 3      0         0         -  PASS
+calib_fill_f16                   1   f16 3 checks                 3      0         0         -  PASS
+calib_copy_f32_4mb               2   f32 3 checks                 3      0         0         -  PASS
+calib_copy_f32_64mb              2   f32 3 checks                 3      0         0         -  PASS
+calib_copy_f32_256mb             2   f32 3 checks                 3      0         0         -  PASS
+calib_triad_f32_4mb              3   f32 3 checks                 3      0         0         -  PASS
+calib_triad_f32_64mb             3   f32 3 checks                 3      0         0         -  PASS
+calib_triad_f32_256mb            3   f32 3 checks                 3      0         0         -  PASS
+calib_alu_f32                    1   f32 3 checks                 3      0  1.29e-05  1.29e-05  PASS
+calib_alu_f16                    1   f32 3 checks                 3      0         0         0  PASS
+calib_alu_u32                    1   u32 3 checks                 3      0         0         -  PASS
+calib_tg_alu_f32_wg32            1   f32 3 checks                 3      0  1.29e-05  1.29e-05  PASS
+calib_tg_alu_f32_wg128           1   f32 3 checks                 3      0  1.29e-05  1.29e-05  PASS
+calib_tg_alu_f32_wg256           1   f32 3 checks                 3      0  1.29e-05  1.29e-05  PASS
+calib_tg_alu_f32_wg512           1   f32 3 checks                 3      0  1.29e-05  1.29e-05  PASS
+calib_tg_alu_f32_wg1024          1   f32 3 checks                 3      0  1.29e-05  1.29e-05  PASS
+calib_tg_copy_f32_wg32           2   f32 3 checks                 3      0         0         -  PASS
+calib_tg_copy_f32_wg128          2   f32 3 checks                 3      0         0         -  PASS
+calib_tg_copy_f32_wg256          2   f32 3 checks                 3      0         0         -  PASS
+calib_tg_copy_f32_wg512          2   f32 3 checks                 3      0         0         -  PASS
+calib_tg_copy_f32_wg1024         2   f32 3 checks                 3      0         0         -  PASS
+calib_matvec_f32_1               3   f32 3 checks                 3      0  7.63e-06   6.4e-07  PASS
+calib_matvec_f32_2               3   f32 3 checks                 3      0  7.63e-06  9.11e-07  PASS
+calib_matvec_f32_3               3   f32 3 checks                 3      0  7.63e-06   6.4e-07  PASS
+calib_matvec_f32_4               3   f32 3 checks                 3      0  7.63e-06  9.68e-07  PASS
+calib_matvec_f32_5               3   f32 3 checks                 3      0  7.63e-06  2.79e-06  PASS
+calib_matvec_f32_6               3   f32 3 checks                 3      0  7.63e-06   6.4e-07  PASS
+calib_matvec_f32_7               3   f32 3 checks                 3      0  7.63e-06   6.4e-07  PASS
+calib_matvec_f32_8               3   f32 3 checks                 3      0  7.63e-06  1.16e-06  PASS
+calib_matvec_f16_1               3   f32 3 checks                 3      0         0         0  PASS
+calib_matvec_f16_2               3   f32 3 checks                 3      0         0         0  PASS
+calib_matvec_f16_3               3   f32 3 checks                 3      0         0         0  PASS
+calib_matvec_f16_4               3   f32 3 checks                 3      0         0         0  PASS
+calib_matvec_f16_5               3   f32 3 checks                 3      0         0         0  PASS
+calib_matvec_f16_6               3   f32 3 checks                 3      0         0         0  PASS
+calib_matvec_f16_7               3   f32 3 checks                 3      0         0         0  PASS
+calib_matvec_f16_8               3   f32 3 checks                 3      0         0         0  PASS
+(41 jobs on one side only, not shown; --strict makes that a failure)
+38 compared: 38 pass, 0 fail, 0 both-error; 41 skipped
+exit=0
+
+## Comparison: erisinky results vs erisinky reference (--jobs validation/jobs/erisinky)
+candidate: validation/results/2026-12-12-m5max-erisinky (Apple M5 Max)
+reference: reference.json (reference values)
+job                            buf dtype basis             compared    bad   max abs   max rel  verdict
+-------------------------------------------------------------------------------------------------------
+erisinky_argmax1                 2   u32 8 checks                 8      0         0         -  PASS
+erisinky_argmax2                 6   i32 4 checks                 4      0         0         -  PASS
+erisinky_attn                    2   f32 48 checks               48      0  7.15e-07  2.94e-06  PASS
+erisinky_attn                    4   f32 24 checks               24      0         0         0  PASS
+erisinky_attn                    3   f16 384 checks             384      0         0         0  PASS
+erisinky_attn_combine            2   f32 24 checks               24      0  5.96e-08  2.15e-07  PASS
+erisinky_attn_prefix_samepos_B11   2   f32 24 checks               24      0  0.000479   0.00146  PASS
+erisinky_attn_prefix_smallspread_B5   2   f32 24 checks               24      0  0.000606    0.0494  PASS
+erisinky_attn_prefix_widewindow_B6   2   f32 24 checks               24      0  0.000463      0.03  PASS
+erisinky_buf_copy_f32            8   u32 24 checks               24      0         0         -  PASS
+erisinky_ctrl_apply              2   f32 48 checks               48      0  2.38e-07  8.56e-07  PASS
+erisinky_ctrl_down               2   f32 48 checks               48      0  7.15e-07  3.58e-06  PASS
+erisinky_embed_q4_K              2   f32 48 checks               48      0  1.19e-07  1.05e-07  PASS
+erisinky_embed_q8_0              2   f32 48 checks               48      0  1.19e-07  9.57e-08  PASS
+erisinky_gemm_sg4_2seg_T19       2   f32 48 checks               48     18     0.489      3.58  FAIL  first bad element 24
+erisinky_gemm_sg4_hout_T19       2   f16 24 checks               24      0         0         0  PASS
+erisinky_gemm_sgm_T45            2   f32 48 checks               48      0  4.77e-06  2.29e-06  PASS
+erisinky_lmhead_q6k_dual         2   f32 24 checks               24      0  1.53e-05  3.33e-07  PASS
+erisinky_lmhead_q6k_dual         9   f32 24 checks               24      0  1.53e-05  1.07e-06  PASS
+erisinky_loopcd_hidden           2   f32 24 checks               24      0  5.96e-08   1.3e-07  PASS
+erisinky_mix                     2   f32 120 checks             120      0  2.38e-07  3.67e-05  PASS
+erisinky_moe_comb_post_b         2   f32 24 checks               24      0  2.38e-07  6.34e-07  PASS
+erisinky_moe_comb_post_b         4   f32 24 checks               24      0         0         0  PASS
+erisinky_moe_dir_dn1_q8_0        2   f16 24 checks               24      0         0         0  PASS
+erisinky_moe_dir_dn2_q4_0        2   f16 24 checks               24      0         0         0  PASS
+erisinky_moe_dir_gu1_q4k         2   f16 24 checks               24      0         0         0  PASS
+erisinky_moe_dir_gu2_q4k         2   f16 24 checks               24      0         0         0  PASS
+erisinky_moe_down_q5_0           2   f32 8 checks                 8      0  4.77e-07  9.89e-07  PASS
+erisinky_moe_down_q5_0           4   f32 24 checks               24      0  1.91e-06  2.72e-06  PASS
+erisinky_moe_down_q8_0           2   f32 8 checks                 8      0  5.72e-06  6.02e-06  PASS
+erisinky_moe_down_q8_0           4   f32 24 checks               24      0  1.14e-05  6.42e-07  PASS
+erisinky_moe_gu                  2   f32 128 checks             128     54  8.96e-05         1  FAIL  first bad element 2
+erisinky_moe_route4              2   u32 192 checks             192      0         0         -  PASS
+erisinky_moe_sg4_dn_q6k          2   f16 24 checks               24      0         0         0  PASS
+erisinky_moe_sg4_gu_q4k          2   f16 24 checks               24      0         0         0  PASS
+erisinky_mv_bf16_postconv        2   f32 24 checks               24      0  4.77e-07  0.000134  PASS
+erisinky_mv_bf16_postconv        4   f32 24 checks               24      0  4.77e-07  3.64e-07  PASS
+erisinky_mv_q4k                  2   f32 24 checks               24      0  4.58e-05  5.83e-07  PASS
+erisinky_mv_q4k_router_topk      2   f32 40 checks               40      0  3.05e-05   1.4e-06  PASS
+erisinky_mv_q6k                  2   f32 24 checks               24      0  1.53e-05  2.87e-06  PASS
+erisinky_mv_q8_0_half            2   f16 24 checks               24      0         0         0  PASS
+erisinky_norm                    2   f32 72 checks               72      0  1.91e-06  2.39e-07  PASS
+erisinky_topk_plain              2   f32 16 checks               16      0  1.49e-08  6.91e-08  PASS
+erisinky_topk_trunc              2   f32 16 checks               16      0  2.98e-08  1.18e-07  PASS
+erisinky_wo_post_bf16_Kragged_B17   2   f32 24 checks               24      1     0.103     0.175  FAIL  first bad element 0
+erisinky_wo_post_bf16_Kragged_B17   4   f32 24 checks               24      0         0         0  PASS
+erisinky_wo_post_q4k_B21         2   f32 24 checks               24      0  5.34e-05   1.2e-06  PASS
+erisinky_wo_post_q4k_B21         4   f32 24 checks               24      0         0         0  PASS
+48 compared: 45 pass, 3 fail, 0 both-error; 0 skipped
+
+## Timing fit
+case                         family        split     measured us  predicted us    error run spread  binding
+-----------------------------------------------------------------------------------------------------------
+calib_tiny                   dispatch      fit              2.58          1.18   -54.2%       0.0%  dram
+calib_copy_f32_4mb           copy          fit             11.20         11.58    +3.4%       0.0%  launch
+calib_copy_f32_64mb          copy          held-out       247.60        261.58    +5.6%       0.0%  dram
+calib_copy_f32_256mb         copy          fit            985.73       1106.31   +12.2%       0.0%  dram
+calib_triad_f32_4mb          triad         fit             18.70         16.94    -9.4%       0.0%  dram
+calib_triad_f32_64mb         triad         held-out       370.43        399.81    +7.9%       0.0%  dram
+calib_triad_f32_256mb        triad         fit           2135.19       1662.36   -22.1%       0.0%  dram
+calib_alu_f32                alu           fit          11486.04      11797.26    +2.7%       0.0%  alu
+calib_alu_f16                alu           held-out     11515.94      11797.26    +2.4%       0.0%  alu
+calib_alu_u32                alu           fit          11400.19      13888.42   +21.8%       0.0%  alu
+calib_tg_alu_f32_wg32        tg_alu        fit          11502.12      11797.26    +2.6%       0.0%  alu
+calib_tg_alu_f32_wg128       tg_alu        held-out     11508.69      11797.26    +2.5%       0.0%  alu
+calib_tg_alu_f32_wg256       tg_alu        fit          11517.25      11797.26    +2.4%       0.0%  alu
+calib_tg_alu_f32_wg512       tg_alu        fit          11558.56      11797.26    +2.1%       0.0%  alu
+calib_tg_alu_f32_wg1024      tg_alu        held-out     11591.81      11797.26    +1.8%       0.0%  alu
+calib_tg_copy_f32_wg32       tg_copy       fit            369.24        362.61    -1.8%       0.0%  launch
+calib_tg_copy_f32_wg128      tg_copy       held-out       260.93        261.58    +0.2%       0.0%  dram
+calib_tg_copy_f32_wg256      tg_copy       fit            257.77        261.58    +1.5%       0.0%  dram
+calib_tg_copy_f32_wg512      tg_copy       fit            255.81        261.58    +2.3%       0.0%  dram
+calib_tg_copy_f32_wg1024     tg_copy       held-out       260.36        261.58    +0.5%       0.0%  dram
+calib_matvec_f32_1           matvec_f32    fit            410.41        436.12    +6.3%       0.0%  dram
+calib_matvec_f32_2           matvec_f32    held-out       427.04        422.46    -1.1%       0.0%  dram
+calib_matvec_f32_3           matvec_f32    fit            405.30        415.67    +2.6%       0.0%  dram
+calib_matvec_f32_4           matvec_f32    fit            427.16        411.64    -3.6%       0.0%  dram
+calib_matvec_f32_5           matvec_f32    held-out       423.20        408.99    -3.4%       0.0%  dram
+calib_matvec_f32_6           matvec_f32    fit            414.98        418.28    +0.8%       0.0%  dram
+calib_matvec_f32_7           matvec_f32    fit            441.80        432.35    -2.1%       0.0%  dram
+calib_matvec_f32_8           matvec_f32    held-out       441.62        446.41    +1.1%       0.0%  dram
+calib_matvec_f16_1           matvec_f16    fit            244.43        275.92   +12.9%       0.0%  dram
+calib_matvec_f16_2           matvec_f16    held-out       237.14        262.23   +10.6%       0.0%  dram
+calib_matvec_f16_3           matvec_f16    fit            257.77        255.43    -0.9%       0.0%  dram
+calib_matvec_f16_4           matvec_f16    fit            249.70        251.39    +0.7%       0.0%  dram
+calib_matvec_f16_5           matvec_f16    held-out       254.41        248.72    -2.2%       0.0%  dram
+calib_matvec_f16_6           matvec_f16    fit            266.32        258.35    -3.0%       0.0%  dram
+calib_matvec_f16_7           matvec_f16    fit            284.48        272.92    -4.1%       0.0%  dram
+calib_matvec_f16_8           matvec_f16    held-out       301.81        287.48    -4.7%       0.0%  dram
+sweep_copy_f32_n10           sweep_copy    fit              0.86          1.12   +29.9%       0.0%  dram
+sweep_copy_f32_n11           sweep_copy    held-out         0.86          1.13   +31.2%       0.0%  dram
+sweep_copy_f32_n12           sweep_copy    fit              0.89          1.14   +27.6%       0.0%  dram
+sweep_copy_f32_n13           sweep_copy    fit              0.95          1.16   +21.6%       0.0%  dram
+sweep_copy_f32_n14           sweep_copy    held-out         1.05          1.19   +14.0%       0.0%  dram
+sweep_copy_f32_n15           sweep_copy    fit              1.21          1.27    +5.7%       0.0%  dram
+sweep_copy_f32_n16           sweep_copy    fit              1.47          1.45    -1.2%       0.0%  dram
+sweep_copy_f32_n17           sweep_copy    held-out         1.81          1.86    +2.5%       0.0%  dram
+sweep_copy_f32_n18           sweep_copy    fit              3.17          3.09    -2.6%       0.0%  launch
+sweep_copy_f32_n19           sweep_copy    fit              5.83          5.92    +1.7%       0.0%  launch
+sweep_copy_f32_n20           sweep_copy    held-out        10.96         11.58    +5.7%       0.0%  launch
+sweep_copy_f32_n21           sweep_copy    fit             22.21         24.14    +8.7%       0.0%  dram
+sweep_copy_f32_n22           sweep_copy    fit             44.64         55.34   +24.0%       0.0%  dram
+sweep_copy_f32_n23           sweep_copy    held-out       119.02        122.64    +3.0%       0.0%  dram
+sweep_copy_f32_n24           sweep_copy    fit            251.33        261.58    +4.1%       0.0%  dram
+sweep_copy_f32_n25           sweep_copy    fit            509.06        542.53    +6.6%       0.0%  dram
+sweep_copy_f32_n26           sweep_copy    held-out       983.71       1106.31   +12.5%       0.0%  dram
+sweep_alu_f32_t05            sweep_alu     fit             54.61         37.28   -31.7%       0.0%  alu
+sweep_alu_f32_t06            sweep_alu     held-out        54.62         73.48   +34.5%       0.0%  alu
+sweep_alu_f32_t07            sweep_alu     fit             54.53         73.48   +34.7%       0.0%  alu
+sweep_alu_f32_t08            sweep_alu     fit             54.68         73.48   +34.4%       0.0%  alu
+sweep_alu_f32_t09            sweep_alu     held-out        54.58         73.48   +34.6%       0.0%  alu
+sweep_alu_f32_t10            sweep_alu     fit             54.56         73.48   +34.7%       0.0%  alu
+sweep_alu_f32_t11            sweep_alu     fit             54.56         73.48   +34.7%       0.0%  alu
+sweep_alu_f32_t12            sweep_alu     held-out        54.19         73.49   +35.6%       0.0%  alu
+sweep_alu_f32_t13            sweep_alu     fit             56.21         73.50   +30.8%       0.0%  alu
+sweep_alu_f32_t14            sweep_alu     fit             57.49         73.52   +27.9%       0.0%  alu
+sweep_alu_f32_t15            sweep_alu     held-out       112.71         93.15   -17.3%       0.0%  alu
+sweep_alu_f32_t16            sweep_alu     fit            223.09        185.22   -17.0%       0.0%  alu
+sweep_alu_f32_t17            sweep_alu     fit            393.19        369.36    -6.1%       0.0%  alu
+sweep_alu_f32_t18            sweep_alu     held-out       777.67        737.68    -5.1%       0.0%  alu
+sweep_alu_f32_t19            sweep_alu     fit           1492.16       1474.42    -1.2%       0.0%  alu
+sweep_alu_f32_t20            sweep_alu     fit           2907.23       2948.30    +1.4%       0.0%  alu
+sweep_alu_f32_t21            sweep_alu     held-out      5792.49       5897.14    +1.8%       0.0%  alu
+sweep_matvec_f32_r0064       sweep_matvec  fit            197.36        131.16   -33.5%       0.0%  alu
+sweep_matvec_f32_r0128       sweep_matvec  held-out       197.29        132.21   -33.0%       0.0%  alu
+sweep_matvec_f32_r0256       sweep_matvec  fit            198.46        134.76   -32.1%       0.0%  alu
+sweep_matvec_f32_r0512       sweep_matvec  fit            216.57        141.18   -34.8%       0.0%  alu
+sweep_matvec_f32_r1024       sweep_matvec  held-out       223.76        156.99   -29.8%       0.0%  alu
+sweep_matvec_f32_r2048       sweep_matvec  fit            245.88        193.57   -21.3%       0.0%  alu
+sweep_matvec_f32_r4096       sweep_matvec  fit            291.24        272.65    -6.4%       0.0%  dram
+
+in-sample  n=50  median |error|   6.3%   mean  13.8%   max  54.2%   within 25%: 37/50   bias +2.3%
+held-out   n=27  median |error|   5.1%   mean  11.3%   max  35.6%   within 25%: 21/27   bias +4.1%
+all        n=77  median |error|   5.7%   mean  12.9%   max  54.2%   within 25%: 58/77   bias +2.9%
+run-to-run spread of the measurement itself (first and second Mac run): median 0.0%, max 0.0%
+
+family left out    n  median |error|  max |error|     bias  constants nothing else fixes (left neutral)
+-------------------------------------------------------------------------------------------------------
+dispatch           1           64.2%        64.2%   -64.2%  -
+copy               3            2.9%         8.4%    +4.6%  -
+triad              3            9.9%        29.7%   -13.7%  -
+alu                3            7.0%        44.9%   +19.5%  c_fp16
+tg_alu             5            4.4%         4.6%    +4.3%  -
+tg_copy            5            3.8%         4.5%    -3.7%  -
+matvec_f32         8            5.2%        13.0%    +5.4%  -
+matvec_f16         8            5.9%        23.3%    +9.3%  c_conv
+sweep_copy        17           53.9%       183.9%   +78.1%  -
+sweep_alu         17          105.3%       117.8%   +59.3%  -
+sweep_matvec       7           48.9%        50.3%   -41.9%  -
+
+fitted constants: t_dispatch_us=0.2606, bw_dram_gbs=491.3, bw_cache_gbs=1727, cache_s0_mb=4.559, cache_p=1, stride_penalty=0.2158, tg_launch_ns=0.6911, chain_rate_gops=6797, peak_rate_gops=6797, c_conv=0.1045, c_int=1.828, overlap_leak=1, mem_latency_us=0.8286, latency_ns=7.587
+exit=0

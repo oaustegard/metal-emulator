@@ -1,0 +1,223 @@
+{
+  "args" : [
+    "--out",
+    "validation\/results\/2026-12-12-m5max-probes",
+    "validation\/jobs\/probes"
+  ],
+  "date" : "2026-12-12T19:00:03Z",
+  "device" : {
+    "chip" : "Apple M5 Max",
+    "low_power_mode" : false,
+    "max_buffer_gb" : 86.586540032000002,
+    "max_threadgroup_memory" : 32768,
+    "max_threads_per_group" : [
+      1024,
+      1024,
+      1024
+    ],
+    "memory_gb" : 137.43895347200001,
+    "model" : "Mac17,6",
+    "name" : "Apple M5 Max",
+    "os" : "Version 27.2.1 (Build 26B131)",
+    "os_build" : "26B131",
+    "recommended_working_set_gb" : 115.448725504,
+    "thermal_state" : 0,
+    "unified_memory" : true
+  },
+  "format" : "metal-results\/1",
+  "jobs" : {
+    "probe_half_fma" : {
+      "job_sha256" : "901f7f44a86a66b7b5e28ab7268ffea21ab8bac485ffddc8a74e175e6d9b9cd8",
+      "kernel" : "half_fma_probe",
+      "outputs" : [
+        {
+          "buffer" : 2,
+          "bytes" : 8,
+          "check_indices" : [
+
+          ],
+          "checks" : [
+
+          ],
+          "dtype" : "u16",
+          "file" : "probe_half_fma\/2.bin",
+          "saved_bytes" : 8,
+          "sha256" : "6ebf9ee6f5060bd30b77ca85e8cf446b5b28ae3735cc3dd2e102f57a3f7bccb5"
+        }
+      ],
+      "pipeline" : {
+        "max_total_threads_per_threadgroup" : 1024,
+        "static_threadgroup_memory" : 0,
+        "thread_execution_width" : 32
+      },
+      "status" : "ok",
+      "timing" : {
+        "enc_us" : {
+          "max" : 0.19384769257158041,
+          "median" : 0.17968751490116119,
+          "min" : 0.16325002070516348,
+          "n" : 9,
+          "p90" : 0.19384769257158041
+        },
+        "gpu_us" : {
+          "max" : 4.7054036258487031,
+          "median" : 3.8286132166831521,
+          "min" : 2.141601498806267,
+          "n" : 9,
+          "p90" : 4.7054036258487031
+        },
+        "inner" : 256,
+        "reps" : 9,
+        "samples_gpu_us" : [
+          3.8710937815267243,
+          3.8286132166831521,
+          4.1352539028594038,
+          3.8320313251460902,
+          3.0327148579090135,
+          2.6918945650322712,
+          2.6752929898066213,
+          4.7054036258487031,
+          2.141601498806267
+        ],
+        "wall_us" : {
+          "max" : 6.1103515326976776,
+          "median" : 5.1048202440142632,
+          "min" : 2.7303085662424564,
+          "n" : 9,
+          "p90" : 6.1103515326976776
+        },
+        "warmup" : 2
+      }
+    },
+    "probe_half4_times_float" : {
+      "job_sha256" : "e155fe9f794421e6fd697b06d46a689d6c275cf6d88201e220fe5b9031b3d617",
+      "kernel" : "half4_times_float_probe",
+      "outputs" : [
+        {
+          "buffer" : 2,
+          "bytes" : 32,
+          "check_indices" : [
+
+          ],
+          "checks" : [
+
+          ],
+          "dtype" : "u32",
+          "file" : "probe_half4_times_float\/2.bin",
+          "saved_bytes" : 32,
+          "sha256" : "165989da5fd39b539f0f5d7f56d80ae122952fdfec2b35a45db5b89e129a0dd8"
+        }
+      ],
+      "pipeline" : {
+        "max_total_threads_per_threadgroup" : 1024,
+        "static_threadgroup_memory" : 0,
+        "thread_execution_width" : 32
+      },
+      "status" : "ok",
+      "timing" : {
+        "enc_us" : {
+          "max" : 0.19791407976299524,
+          "median" : 0.17936329822987318,
+          "min" : 0.15462492592632771,
+          "n" : 9,
+          "p90" : 0.19791407976299524
+        },
+        "gpu_us" : {
+          "max" : 3.4010416811725008,
+          "median" : 1.8564452375358087,
+          "min" : 1.7617187495488906,
+          "n" : 9,
+          "p90" : 3.4010416811725008
+        },
+        "inner" : 256,
+        "reps" : 9,
+        "samples_gpu_us" : [
+          2.2202148102223873,
+          3.4010416811725008,
+          2.1342773379728897,
+          2.1041666968812933,
+          1.8564452375358087,
+          1.7807617496146122,
+          1.7762043853508658,
+          1.7617187495488906,
+          1.7880859104479896
+        ],
+        "wall_us" : {
+          "max" : 4.8147812485694885,
+          "median" : 2.7050781063735485,
+          "min" : 2.284503891132772,
+          "n" : 9,
+          "p90" : 4.8147812485694885
+        },
+        "warmup" : 2
+      }
+    },
+    "probe_int_div_edge" : {
+      "job_sha256" : "ac9fa8204ee4d1b2ad71e40e295927f2292365461ceaa0cc06306d691cf67489",
+      "kernel" : "int_div_probe",
+      "outputs" : [
+        {
+          "buffer" : 0,
+          "bytes" : 24,
+          "check_indices" : [
+
+          ],
+          "checks" : [
+
+          ],
+          "dtype" : "i32",
+          "file" : "probe_int_div_edge\/0.bin",
+          "saved_bytes" : 24,
+          "sha256" : "e3bc51babf3383851fdf81e516ae8a9b171994f149595958d4f66a255af765d8"
+        }
+      ],
+      "pipeline" : {
+        "max_total_threads_per_threadgroup" : 1024,
+        "static_threadgroup_memory" : 0,
+        "thread_execution_width" : 32
+      },
+      "status" : "ok",
+      "timing" : {
+        "enc_us" : {
+          "max" : 0.18164061475545168,
+          "median" : 0.16715622041374445,
+          "min" : 0.14648435171693563,
+          "n" : 9,
+          "p90" : 0.18164061475545168
+        },
+        "gpu_us" : {
+          "max" : 3.0063476970099146,
+          "median" : 1.5265300135069992,
+          "min" : 1.5117187786017894,
+          "n" : 9,
+          "p90" : 3.0063476970099146
+        },
+        "inner" : 256,
+        "reps" : 9,
+        "samples_gpu_us" : [
+          1.8256836256114184,
+          1.6512043430338963,
+          1.5802407915543881,
+          1.5175781982179615,
+          1.5123697494345834,
+          3.0063476970099146,
+          1.5117187786017894,
+          1.5234375041472958,
+          1.5265300135069992
+        ],
+        "wall_us" : {
+          "max" : 4.2566718766465783,
+          "median" : 2.0657539134845138,
+          "min" : 1.9731445936486125,
+          "n" : 9,
+          "p90" : 4.2566718766465783
+        },
+        "warmup" : 2
+      }
+    }
+  },
+  "math_mode" : "fast",
+  "timing_enabled" : true,
+  "tool" : "metal_run",
+  "tool_version" : 1
+}
