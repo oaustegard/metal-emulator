@@ -1,0 +1,26 @@
+{
+ "format": "metal-job/1",
+ "name": "fx_broken",
+ "description": "stub control-flow fixture",
+ "source": "broken.metal",
+ "kernel": "fx_broken",
+ "dispatch": {
+  "mode": "threads",
+  "grid": [256, 1, 1],
+  "threadgroup": [64, 1, 1]
+ },
+ "buffers": {
+  "1": {
+   "fill": "arange_f32",
+   "count": 256
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 1,
+   "dtype": "f32",
+   "exact": true,
+   "check_indices": [0, 255]
+  }
+ ]
+}

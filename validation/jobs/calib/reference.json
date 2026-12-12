@@ -1,0 +1,386 @@
+{
+ "format": "metal-reference/1",
+ "description": "Check values for the metal-calib jobs: metal-calib's CPU run (kernels.metal compiled as C++), and closed forms for kernels it did not check. compare.py compares a Mac or emulator run against it.",
+ "jobs": {
+  "calib_tiny": {
+   "source": "closed form (gen_jobs.reference_values)",
+   "outputs": {
+    "1": {
+     "dtype": "f32",
+     "check_indices": [0],
+     "values": [1.0]
+    }
+   }
+  },
+  "calib_fill_f32": {
+   "source": "closed form (gen_jobs.reference_values)",
+   "outputs": {
+    "1": {
+     "dtype": "f32",
+     "check_indices": [0, 1, 262143],
+     "values": [-0.5, 0.094268798828125, -0.1281890869140625]
+    }
+   }
+  },
+  "calib_fill_f16": {
+   "source": "closed form (gen_jobs.reference_values)",
+   "outputs": {
+    "1": {
+     "dtype": "f16",
+     "check_indices": [0, 1, 262143],
+     "values": [-0.5, 0.09423828125, -0.128173828125]
+    }
+   }
+  },
+  "calib_copy_f32_4mb": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "2": {
+     "dtype": "f32",
+     "check_indices": [0, 1, 1048575],
+     "values": [-0.5, 0.0942687988, -0.464767456]
+    }
+   }
+  },
+  "calib_copy_f32_64mb": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "2": {
+     "dtype": "f32",
+     "check_indices": [0, 1, 16777215],
+     "values": [-0.5, 0.0942687988, -0.363647461]
+    }
+   }
+  },
+  "calib_copy_f32_256mb": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "2": {
+     "dtype": "f32",
+     "check_indices": [0, 1, 67108863],
+     "values": [-0.5, 0.0942687988, -0.239685059]
+    }
+   }
+  },
+  "calib_triad_f32_4mb": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 1, 1048575],
+     "values": [-2, 0.377075195, -1.85906982]
+    }
+   }
+  },
+  "calib_triad_f32_64mb": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 1, 16777215],
+     "values": [-2, 0.377075195, -1.45458984]
+    }
+   }
+  },
+  "calib_triad_f32_256mb": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 1, 67108863],
+     "values": [-2, 0.377075195, -0.958740234]
+    }
+   }
+  },
+  "calib_alu_f32": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "1": {
+     "dtype": "f32",
+     "check_indices": [1, 2, 4194303],
+     "values": [0.983410954, 0.983427107, 0.999970198]
+    }
+   }
+  },
+  "calib_alu_f16": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "1": {
+     "dtype": "f32",
+     "check_indices": [1, 2, 4194303],
+     "values": [0.774414062, 0.774414062, 0.999023438]
+    }
+   }
+  },
+  "calib_alu_u32": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "1": {
+     "dtype": "u32",
+     "check_indices": [1, 2, 4194303],
+     "values": [2240188417, 42127362, 2345537535]
+    }
+   }
+  },
+  "calib_tg_alu_f32_wg32": {
+   "source": "closed form (gen_jobs.reference_values)",
+   "outputs": {
+    "1": {
+     "dtype": "f32",
+     "check_indices": [1, 2, 4194303],
+     "values": [0.9834109544754028, 0.983427107334137, 0.9999701976776123]
+    }
+   }
+  },
+  "calib_tg_alu_f32_wg128": {
+   "source": "closed form (gen_jobs.reference_values)",
+   "outputs": {
+    "1": {
+     "dtype": "f32",
+     "check_indices": [1, 2, 4194303],
+     "values": [0.9834109544754028, 0.983427107334137, 0.9999701976776123]
+    }
+   }
+  },
+  "calib_tg_alu_f32_wg256": {
+   "source": "closed form (gen_jobs.reference_values)",
+   "outputs": {
+    "1": {
+     "dtype": "f32",
+     "check_indices": [1, 2, 4194303],
+     "values": [0.9834109544754028, 0.983427107334137, 0.9999701976776123]
+    }
+   }
+  },
+  "calib_tg_alu_f32_wg512": {
+   "source": "closed form (gen_jobs.reference_values)",
+   "outputs": {
+    "1": {
+     "dtype": "f32",
+     "check_indices": [1, 2, 4194303],
+     "values": [0.9834109544754028, 0.983427107334137, 0.9999701976776123]
+    }
+   }
+  },
+  "calib_tg_alu_f32_wg1024": {
+   "source": "closed form (gen_jobs.reference_values)",
+   "outputs": {
+    "1": {
+     "dtype": "f32",
+     "check_indices": [1, 2, 4194303],
+     "values": [0.9834109544754028, 0.983427107334137, 0.9999701976776123]
+    }
+   }
+  },
+  "calib_tg_copy_f32_wg32": {
+   "source": "closed form (gen_jobs.reference_values)",
+   "outputs": {
+    "2": {
+     "dtype": "f32",
+     "check_indices": [0, 1, 16777215],
+     "values": [-0.5, 0.094268798828125, -0.3636474609375]
+    }
+   }
+  },
+  "calib_tg_copy_f32_wg128": {
+   "source": "closed form (gen_jobs.reference_values)",
+   "outputs": {
+    "2": {
+     "dtype": "f32",
+     "check_indices": [0, 1, 16777215],
+     "values": [-0.5, 0.094268798828125, -0.3636474609375]
+    }
+   }
+  },
+  "calib_tg_copy_f32_wg256": {
+   "source": "closed form (gen_jobs.reference_values)",
+   "outputs": {
+    "2": {
+     "dtype": "f32",
+     "check_indices": [0, 1, 16777215],
+     "values": [-0.5, 0.094268798828125, -0.3636474609375]
+    }
+   }
+  },
+  "calib_tg_copy_f32_wg512": {
+   "source": "closed form (gen_jobs.reference_values)",
+   "outputs": {
+    "2": {
+     "dtype": "f32",
+     "check_indices": [0, 1, 16777215],
+     "values": [-0.5, 0.094268798828125, -0.3636474609375]
+    }
+   }
+  },
+  "calib_tg_copy_f32_wg1024": {
+   "source": "closed form (gen_jobs.reference_values)",
+   "outputs": {
+    "2": {
+     "dtype": "f32",
+     "check_indices": [0, 1, 16777215],
+     "values": [-0.5, 0.094268798828125, -0.3636474609375]
+    }
+   }
+  },
+  "calib_matvec_f32_1": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 0],
+     "values": [345.477905, -11.9212132, 345.477905]
+    }
+   }
+  },
+  "calib_matvec_f32_2": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 8192],
+     "values": [345.477905, -11.9212132, 5.75509596]
+    }
+   }
+  },
+  "calib_matvec_f32_3": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 16384],
+     "values": [345.477905, -11.9212132, 6.25625944]
+    }
+   }
+  },
+  "calib_matvec_f32_4": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 24576],
+     "values": [345.477905, -11.9212132, 2.21709275]
+    }
+   }
+  },
+  "calib_matvec_f32_5": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 32768],
+     "values": [345.477905, -11.9212132, -1.15276158]
+    }
+   }
+  },
+  "calib_matvec_f32_6": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 40960],
+     "values": [345.477905, -11.9212132, -12.5714169]
+    }
+   }
+  },
+  "calib_matvec_f32_7": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 49152],
+     "values": [345.477905, -11.9212132, -1.20440125]
+    }
+   }
+  },
+  "calib_matvec_f32_8": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 57344],
+     "values": [345.477905, -11.9212132, 2.66739893]
+    }
+   }
+  },
+  "calib_matvec_f16_1": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 0],
+     "values": [345.483429, -11.9231358, 345.483429]
+    }
+   }
+  },
+  "calib_matvec_f16_2": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 8192],
+     "values": [345.483429, -11.9231358, 5.75623846]
+    }
+   }
+  },
+  "calib_matvec_f16_3": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 16384],
+     "values": [345.483429, -11.9231358, 6.25726128]
+    }
+   }
+  },
+  "calib_matvec_f16_4": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 24576],
+     "values": [345.483429, -11.9231358, 2.2162118]
+    }
+   }
+  },
+  "calib_matvec_f16_5": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 32768],
+     "values": [345.483429, -11.9231358, -1.15192485]
+    }
+   }
+  },
+  "calib_matvec_f16_6": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 40960],
+     "values": [345.483429, -11.9231358, -12.5716953]
+    }
+   }
+  },
+  "calib_matvec_f16_7": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 49152],
+     "values": [345.483429, -11.9231358, -1.20388758]
+    }
+   }
+  },
+  "calib_matvec_f16_8": {
+   "source": "cpu_reference.json",
+   "outputs": {
+    "3": {
+     "dtype": "f32",
+     "check_indices": [0, 8191, 57344],
+     "values": [345.483429, -11.9231358, 2.66663361]
+    }
+   }
+  }
+ }
+}

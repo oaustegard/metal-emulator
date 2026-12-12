@@ -1,0 +1,5 @@
+{
+ "format": "metal-batch/1",
+ "description": "The calib job set (see validation/README.md).",
+ "jobs": ["calib_tiny.json", "calib_fill_f32.json", "calib_fill_f16.json", "calib_copy_f32_4mb.json", "calib_copy_f32_64mb.json", "calib_copy_f32_256mb.json", "calib_triad_f32_4mb.json", "calib_triad_f32_64mb.json", "calib_triad_f32_256mb.json", "calib_alu_f32.json", "calib_alu_f16.json", "calib_alu_u32.json", "calib_tg_alu_f32_wg32.json", "calib_tg_alu_f32_wg128.json", "calib_tg_alu_f32_wg256.json", "calib_tg_alu_f32_wg512.json", "calib_tg_alu_f32_wg1024.json", "calib_tg_copy_f32_wg32.json", "calib_tg_copy_f32_wg128.json", "calib_tg_copy_f32_wg256.json", "calib_tg_copy_f32_wg512.json", "calib_tg_copy_f32_wg1024.json", "calib_matvec_f32_1.json", "calib_matvec_f32_2.json", "calib_matvec_f32_3.json", "calib_matvec_f32_4.json", "calib_matvec_f32_5.json", "calib_matvec_f32_6.json", "calib_matvec_f32_7.json", "calib_matvec_f32_8.json", "calib_matvec_f16_1.json", "calib_matvec_f16_2.json", "calib_matvec_f16_3.json", "calib_matvec_f16_4.json", "calib_matvec_f16_5.json", "calib_matvec_f16_6.json", "calib_matvec_f16_7.json", "calib_matvec_f16_8.json"]
+}

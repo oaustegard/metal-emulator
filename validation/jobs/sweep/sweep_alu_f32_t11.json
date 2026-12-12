@@ -1,0 +1,36 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep_alu_f32_t11",
+ "description": "alu_f32 on 2^11 threads, 4096 dependent multiply-adds each.",
+ "source": "../calib/kernels.metal",
+ "kernel": "alu_f32",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [32, 1, 1],
+  "threadgroup": [64, 1, 1]
+ },
+ "buffers": {
+  "0": {
+   "inline": [["u32", 2048], ["u32", 2048], ["u32", 4096], ["u32", 0], ["f32", 0.999], ["f32", 0.001], ["u32", 0], ["u32", 0]]
+  },
+  "1": {
+   "fill": "zeros",
+   "bytes": 8192
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 1,
+   "dtype": "f32",
+   "rtol": 0.0001,
+   "atol": 0.0001,
+   "check_indices": [0, 1, 2047]
+  }
+ ],
+ "meta": {
+  "sweep": {
+   "kernel": "alu_f32",
+   "log2_threads": 11
+  }
+ }
+}

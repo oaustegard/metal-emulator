@@ -1,0 +1,5 @@
+{
+ "format": "metal-batch/1",
+ "description": "stub fixtures: a compile error, a run-time error and a pipeline error in the middle of a batch",
+ "jobs": ["fx_ok.json", "fx_broken.json", "fx_fault.json", "fx_nopipe.json", "fx_ok_after.json"]
+}

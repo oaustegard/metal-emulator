@@ -1,0 +1,44 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep_matvec_f32_r0064",
+ "description": "matvec_f32_1 with 64 rows of 4096; 8192 rows is calib_matvec_f32_1.",
+ "source": "../calib/kernels.metal",
+ "kernel": "matvec_f32_1",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [1, 1, 1],
+  "threadgroup": [64, 1, 1]
+ },
+ "buffers": {
+  "0": {
+   "inline": [["u32", 64], ["u32", 64], ["u32", 0], ["u32", 4096], ["f32", 0.0], ["f32", 0.0], ["u32", 0], ["u32", 0]]
+  },
+  "1": {
+   "fill": "unit_f32",
+   "count": 262144
+  },
+  "2": {
+   "fill": "unit_f32",
+   "count": 32768
+  },
+  "3": {
+   "fill": "zeros",
+   "bytes": 2048
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 3,
+   "dtype": "f32",
+   "rtol": 0.0001,
+   "atol": 0.001,
+   "check_indices": [0, 63]
+  }
+ ],
+ "meta": {
+  "sweep": {
+   "kernel": "matvec_f32_1",
+   "rows": 64
+  }
+ }
+}

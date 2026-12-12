@@ -1,0 +1,37 @@
+{
+ "format": "metal-job/1",
+ "name": "calib_alu_f32",
+ "description": "alu_f32: 4096 dependent multiply-adds per thread, 4194304 threads.",
+ "source": "kernels.metal",
+ "kernel": "alu_f32",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [32768, 2, 1],
+  "threadgroup": [64, 1, 1]
+ },
+ "buffers": {
+  "0": {
+   "inline": [["u32", 4194304], ["u32", 2097152], ["u32", 4096], ["u32", 0], ["f32", 0.999], ["f32", 0.001], ["u32", 0], ["u32", 0]]
+  },
+  "1": {
+   "fill": "zeros",
+   "bytes": 16777216
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 1,
+   "dtype": "f32",
+   "rtol": 0.0001,
+   "atol": 0.0001,
+   "save_bytes": 1048576,
+   "check_indices": [1, 2, 4194303]
+  }
+ ],
+ "meta": {
+  "calib": {
+   "kind": "alu",
+   "kernel": "alu_f32"
+  }
+ }
+}

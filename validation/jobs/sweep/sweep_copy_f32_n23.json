@@ -1,0 +1,40 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep_copy_f32_n23",
+ "description": "copy_f32 of 2^23 elements (33554432 bytes per buffer).",
+ "source": "../calib/kernels.metal",
+ "kernel": "copy_f32",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [32768, 4, 1],
+  "threadgroup": [64, 1, 1]
+ },
+ "buffers": {
+  "0": {
+   "inline": [["u32", 8388608], ["u32", 2097152], ["u32", 0], ["u32", 0], ["f32", 0.0], ["f32", 0.0], ["u32", 0], ["u32", 0]]
+  },
+  "1": {
+   "fill": "unit_f32",
+   "count": 8388608
+  },
+  "2": {
+   "fill": "zeros",
+   "bytes": 33554432
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "exact": true,
+   "save_bytes": 1048576,
+   "check_indices": [0, 1, 8388607]
+  }
+ ],
+ "meta": {
+  "sweep": {
+   "kernel": "copy_f32",
+   "log2_elements": 23
+  }
+ }
+}

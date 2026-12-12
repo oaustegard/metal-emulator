@@ -1,0 +1,367 @@
+"""WP-F: the timing model (metalemu.timing) and its calibration against metal-calib (metalemu.timing_calib).
+
+What these tests pin:
+  * the model's structure: more traffic, more threadgroups, more ops or more barriers never make a kernel
+    faster; no prediction is below the dispatch cost; a missing counter makes a lower bound, never a zero;
+  * the stored constants are what `python3 -m metalemu.timing fit` produces from the metal-calib runs;
+  * the errors stated in validation/README.md: in-sample, held-out (a third of the cases, chosen by a rule
+    fixed before fitting), and leave-one-family-out, which is the honest test of the known matvec gap.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "validation"))
+from metalemu import timing as T  # noqa: E402
+from metalemu import timing_calib as tc  # noqa: E402
+
+README = REPO / "validation" / "README.md"
+
+
+@pytest.fixture(scope="module")
+def consts():
+    return T.Constants.load()
+
+
+@pytest.fixture(scope="module")
+def cases():
+    return tc.load_cases()
+
+
+@pytest.fixture(scope="module")
+def rows(cases, consts):
+    return tc.evaluate(cases, consts)
+
+
+def counters(threads=1024, groups=16, lines_read=0, lines_written=0, barriers=0, collectives=0, atomics=0, tg=(0, 0), **extra):
+    n_sg = groups * max(1, threads // groups // 32)
+    return {"threads": threads, "threadgroups": groups, "simdgroups": n_sg, "barriers": barriers, "simd_collectives": collectives,
+            "atomics": atomics, "tg_bytes": {"read": tg[0], "write": tg[1]}, "tg_alloc": 0,
+            "buffers": {"1": {"read": 128 * lines_read, "write": 128 * lines_written, "lines_read": lines_read,
+                              "lines_written": lines_written, **extra}}}
+
+
+# ----------------------------------------------------------------------------- constants
+
+def test_every_constant_has_a_status_and_a_provenance(consts):
+    for name, e in consts.entries.items():
+        assert e["status"] in ("fitted", "derived", "prior"), name
+        assert len(e["provenance"]) > 20, name
+        assert e["value"] > 0 and np.isfinite(e["value"]), name
+        assert "unit" in e and "role" in e
+    # nothing the calib data cannot fix may claim to be fitted
+    never_moved = {"c_fp16", "c_trans", "mem_latency_us", "latency_ns", "tg_bw_gbs", "barrier_latency_ns", "tg_concurrency",
+                   "collective_latency_ns", "simd_concurrency", "atomic_ns"}
+    for n in never_moved:
+        assert consts.status(n) == "prior", n
+    for n in ("t_dispatch_us", "bw_dram_gbs", "stride_penalty", "tg_launch_ns", "chain_rate_gops", "c_conv", "overlap_leak"):
+        assert consts.status(n) == "fitted" and "metal.json" in consts.entries[n]["provenance"], n
+
+
+def test_the_model_reads_exactly_the_constants_the_file_has(consts):
+    src = (REPO / "metalemu" / "timing.py").read_text()
+    used = set(re.findall(r'c\["(\w+)"\]', src)) | set(re.findall(r'is_prior\("(\w+)"\)', src))
+    used |= set(re.findall(r'prior_ok\("\w+",\s*((?:"\w+",?\s*)+)', src) and
+                re.findall(r'"(\w+)"', " ".join(re.findall(r'prior_ok\("\w+",\s*((?:"\w+",?\s*)+)', src))))
+    used -= {"dram", "alu", "tg_memory", "barriers", "collectives", "atomics", "constants"}   # term names and a JSON key, not constants
+    assert used == set(consts.entries), (used ^ set(consts.entries))
+
+
+def test_stored_constants_are_what_the_fit_produces():
+    cases = tc.load_cases()
+    fitted, moved = tc.fit(cases, tc.initial_constants())
+    stored = T.Constants.load()
+    assert moved and set(moved) <= set(tc.FREE)
+    for n in tc.FREE:
+        if n in moved:
+            assert fitted[n] == pytest.approx(stored[n], rel=2e-3), n
+            assert stored.status(n) == "fitted"
+        else:
+            assert stored.status(n) == "prior" and stored[n] == pytest.approx(tc.initial_constants()[n]), n
+
+
+# ----------------------------------------------------------------------------- structure
+
+def test_bandwidth_curve_falls_from_cache_to_dram(consts):
+    sizes = np.geomspace(1e5, 1e10, 60)
+    bw = [T.bandwidth_gbs(s, consts) for s in sizes]
+    assert all(a >= b - 1e-9 for a, b in zip(bw, bw[1:]))
+    assert consts["bw_dram_gbs"] < bw[0] <= consts["bw_cache_gbs"]
+    assert bw[-1] == pytest.approx(consts["bw_dram_gbs"], rel=1e-3)
+    assert 500 < T.bandwidth_gbs(256 * 2**20, consts) < 600            # metal-calib: 534 to 560 GB/s past 64 MB
+
+
+def test_nothing_is_faster_than_the_dispatch_cost(consts):
+    for c in (counters(1, 1), counters(32, 1, 1, 1), counters(1024, 4, 0, 0), counters(10**6, 10**4, 10**5, 10**5)):
+        p = T.predict(c, {"int": 1}, consts)
+        assert p.total_us >= consts["t_dispatch_us"]
+    p = T.predict(counters(1, 1, 1, 1), {"int": 6, "fp32": 1}, consts)
+    assert p.binding == "dispatch"
+    assert p.total_us == pytest.approx(1.29, abs=0.25)                  # metal-calib's tiny kernel: 1.29 us
+    assert p.breakdown["dispatch"] == consts["t_dispatch_us"]
+
+
+def test_monotone_in_every_counter(consts):
+    rng = np.random.default_rng(7)
+    for _ in range(200):
+        threads = int(rng.integers(32, 4_000_000))
+        groups = int(rng.integers(1, max(2, threads // 32)))
+        lr, lw = int(rng.integers(0, 10**6)), int(rng.integers(0, 10**6))
+        ops = {"fp32": int(rng.integers(0, 10**9)), "int": int(rng.integers(0, 10**9)), "ilp": int(rng.integers(1, 6))}
+        base = counters(threads, groups, lr, lw, int(rng.integers(0, 1000)), int(rng.integers(0, 1000)), int(rng.integers(0, 1000)),
+                        (int(rng.integers(0, 10**6)), int(rng.integers(0, 10**6))))
+        t0 = T.predict(base, ops, consts).total_us
+        grown = []
+        c = copy.deepcopy(base); c["buffers"]["1"]["lines_read"] += int(rng.integers(1, 10**5)); grown.append(("lines", c, ops))
+        c = copy.deepcopy(base); c["threadgroups"] += int(rng.integers(1, 10**5)); grown.append(("threadgroups", c, ops))
+        c = copy.deepcopy(base); c["barriers"] += int(rng.integers(1, 10**4)); grown.append(("barriers", c, ops))
+        c = copy.deepcopy(base); c["simd_collectives"] += int(rng.integers(1, 10**4)); grown.append(("collectives", c, ops))
+        c = copy.deepcopy(base); c["atomics"] += int(rng.integers(1, 10**4)); grown.append(("atomics", c, ops))
+        c = copy.deepcopy(base); c["tg_bytes"]["read"] += int(rng.integers(1, 10**7)); grown.append(("tg bytes", c, ops))
+        grown.append(("fp32 ops", base, {**ops, "fp32": ops["fp32"] + int(rng.integers(1, 10**9))}))
+        grown.append(("int ops", base, {**ops, "int": ops["int"] + int(rng.integers(1, 10**9))}))
+        for what, c, o in grown:
+            assert T.predict(c, o, consts).total_us >= t0 - 1e-9, what
+        # more independent chains per thread never slows the ALU term; a serial floor never rises with more threads
+        assert T.predict(base, {**ops, "ilp": ops["ilp"] + 3}, consts).total_us <= t0 + 1e-9
+
+
+def test_the_cache_makes_small_working_sets_cheaper_per_byte(consts):
+    small = T.predict(counters(10**6, 16384, 32768, 32768), None, consts)
+    big = T.predict(counters(10**6, 16384, 32768 * 64, 32768 * 64), None, consts)
+    assert small.breakdown["dram"] / (2 * 32768) < big.breakdown["dram"] / (2 * 32768 * 64)
+
+
+def test_launch_limit_binds_when_there_are_many_tiny_groups(consts):
+    p = T.predict(counters(2 * 10**7, 5 * 10**5, 10**5, 10**5), {"int": 10**7}, consts)
+    assert p.binding == "launch"
+    assert p.breakdown["launch"] == pytest.approx(5 * 10**5 * consts["tg_launch_ns"] * 1e-3)
+    assert p.total_us == pytest.approx(consts["t_dispatch_us"] + p.breakdown["launch"])
+
+
+def test_a_serial_floor_for_grids_too_small_to_fill_the_gpu(consts):
+    ops = {"fp32": 10**6, "ilp": 1}
+    one = T.predict(counters(1, 1), ops, consts)
+    wide = T.predict(counters(10**6, 10**3), ops, consts)
+    assert one.breakdown["alu"] == pytest.approx(10**6 * consts["latency_ns"] * 1e-3)   # one thread: ops x latency
+    assert wide.breakdown["alu"] < one.breakdown["alu"]
+    assert one.total_us > wide.total_us
+
+
+def test_stride_penalty_needs_the_coalescing_counters(consts):
+    flat = counters(8192, 128, 10**6, 0)
+    p0 = T.predict(flat, None, consts)
+    assert any("coalesced" in a for a in p0.assumptions)
+    strided = counters(8192, 128, 10**6, 0, simd_accesses=10**6, simd_lines=32 * 10**6)
+    coalesced = counters(8192, 128, 10**6, 0, simd_accesses=10**6, simd_lines=10**6)
+    assert T.predict(strided, None, consts).breakdown["dram"] > 1.5 * T.predict(coalesced, None, consts).breakdown["dram"]
+    assert T.predict(coalesced, None, consts).breakdown["dram"] == pytest.approx(p0.breakdown["dram"])
+    assert not any("coalesced" in a for a in T.predict(coalesced, None, consts).assumptions)
+
+
+# ----------------------------------------------------------------------------- missing data
+
+def test_missing_op_counts_give_a_lower_bound_with_alu_none(consts):
+    p = T.predict(counters(1024, 4, 100, 100), None, consts)
+    assert p.breakdown["alu"] is None and p.lower_bound
+    assert any("no op counts" in a for a in p.assumptions)
+    q = T.predict(counters(1024, 4, 100, 100), {"fp32": 10**6}, consts)
+    assert q.breakdown["alu"] > 0 and q.total_us >= p.total_us
+    assert any("ilp not given" in a for a in q.assumptions)
+
+
+def test_what_the_emulator_reports_today_is_accepted_and_flagged(consts):
+    # a real report of metalemu's dispatch (copy_f32 over 4 MB) before the detectors fill in per-buffer counters
+    k = {"threads": 1048576, "threadgroups": 16384, "simdgroups": 32768, "barriers": 0, "simdgroup_barriers": 0,
+         "simd_collectives": 0, "group_collectives": 0, "atomics": 0, "tg_alloc": 0, "yields": 0}
+    p = T.predict({"kernel": "copy_f32", "ok": True, "counters": k}, None, consts)
+    assert p.lower_bound and p.breakdown["dram"] is None and p.breakdown["tg_memory"] is None
+    assert p.total_us >= consts["t_dispatch_us"] + k["threadgroups"] * consts["tg_launch_ns"] * 1e-3 - 1e-9
+    assert any("buffers missing" in a for a in p.assumptions)
+
+
+def test_zero_is_not_a_stand_in_for_unknown(consts):
+    k = counters(1024, 4, 100, 100)
+    del k["barriers"]
+    p = T.predict(k, None, consts)
+    assert p.breakdown["barriers"] is None and p.lower_bound
+    k["barriers"] = 0
+    assert T.predict(k, None, consts).breakdown["barriers"] == 0.0
+
+
+def test_placeholder_constants_are_named_and_can_be_refused(consts):
+    c = counters(1024, 4, 100, 100, barriers=400, collectives=100, atomics=50, tg=(10**6, 10**6))
+    p = T.predict(c, {"fp32": 1000}, consts)
+    assert p.breakdown["barriers"] > 0 and p.breakdown["tg_memory"] > 0
+    big = counters(2048, 4, 100, 100, barriers=10**6, tg=(10**9, 10**9))
+    q = T.predict(big, {"fp32": 1000}, consts)
+    assert set(q.prior_terms) >= {"barriers", "tg_memory"} and any("unmeasured" in a for a in q.assumptions)
+    r = T.predict(big, {"fp32": 1000}, consts, use_priors=False)
+    assert r.breakdown["barriers"] is None and r.breakdown["tg_memory"] is None and r.lower_bound
+    assert r.breakdown["dram"] is not None
+
+
+def test_bad_input_raises_instead_of_guessing(consts):
+    with pytest.raises(ValueError, match="threads is required"):
+        T.predict({"threadgroups": 1}, None, consts)
+    with pytest.raises(ValueError, match=">= 0"):
+        T.predict({**counters(), "barriers": -1}, None, consts)
+    with pytest.raises(ValueError, match="unknown op-count key"):
+        T.predict(counters(), {"fp64": 1}, consts)
+    with pytest.raises(ValueError, match="ilp"):
+        T.predict(counters(), {"fp32": 1, "ilp": 0}, consts)
+    with pytest.raises(ValueError, match="lines_read"):
+        T.predict({"threads": 1, "threadgroups": 1, "buffers": {"0": {"read": 1}}}, None, consts)
+
+
+# ----------------------------------------------------------------------------- the calib cases
+
+def test_case_set_and_holdout_rule(cases):
+    assert len(cases) == 36
+    held = [c for c in cases if c.holdout]
+    assert len(held) == 13 and len(held) / len(cases) >= 1 / 3
+    fams: dict = {}
+    for c in cases:
+        fams.setdefault(c.family, []).append(c)
+    for fam, cs in fams.items():
+        assert [c.rank for c in cs] == list(range(len(cs)))
+        assert [c.order for c in cs] == sorted(c.order for c in cs), fam
+        assert [c.holdout for c in cs] == [i % 3 == 1 for i in range(len(cs))], fam      # the rule, stated in HOLDOUT_RULE
+        assert not cs[0].holdout
+    assert {c.name for c in cases if c.family == "dispatch"} == {"calib_tiny"}
+    assert all(c.counters_source == "analytic" for c in cases)
+    assert next(c for c in cases if c.name == "calib_tg_copy_f32_wg32").holdout is False
+
+
+def test_analytic_counters_follow_the_kernels(cases):
+    by = {c.name: c for c in cases}
+    cp = by["calib_copy_f32_64mb"].counters
+    n = 16 * 2**20
+    assert cp["threads"] == n and cp["threadgroups"] == n // 64 and cp["simdgroups"] == n // 32
+    assert cp["buffers"]["1"]["lines_read"] == n * 4 // 128 and cp["buffers"]["2"]["lines_written"] == n * 4 // 128
+    assert cp["buffers"]["1"]["simd_lines"] == cp["buffers"]["1"]["simd_accesses"]            # coalesced
+    mv = by["calib_matvec_f32_3"].counters
+    assert mv["buffers"]["1"]["lines_read"] == 8192 * 4096 * 4 // 128
+    assert mv["buffers"]["1"]["simd_lines"] == 32 * mv["buffers"]["1"]["simd_accesses"]        # one row per lane: 32 lines per load
+    assert mv["buffers"]["2"]["lines_read"] == 3 * 4096 * 4 // 128 and mv["buffers"]["2"]["simd_lines"] == mv["buffers"]["2"]["simd_accesses"]
+    assert by["calib_matvec_f32_3"].ops["fp32"] == 8192 * 4096 * 3 and by["calib_matvec_f32_3"].ops["ilp"] == 4
+    assert by["calib_matvec_f16_2"].ops["conv"] == 8192 * 4096 * 3
+    alu = by["calib_alu_u32"].ops
+    assert alu["int"] == 2**22 * (2 + 3 * 4096) and "fp32" not in alu
+    for c in cases:
+        assert T.predict(c.counters, c.ops, T.Constants.load()).total_us > 0
+
+
+def test_measured_times_are_the_mean_of_the_two_mac_runs(cases):
+    by = {c.name: c for c in cases}
+    assert len(by["calib_matvec_f32_1"].measured) == 2
+    assert by["calib_tiny"].meas == pytest.approx(1.29, abs=0.01)
+    assert by["calib_alu_f32"].meas == pytest.approx(11488, abs=20)
+    assert by["calib_triad_f32_256mb"].meas == pytest.approx(1478, abs=5)
+
+
+def test_new_format_results_are_read_like_the_old(cases, tmp_path):
+    # a metal_run results.json for the tiny job: gpu_us.median is what the fit takes
+    import gen_jobs as gj
+    job = next(j for _, j in gj.collect_jobs(REPO / "validation" / "jobs" / "calib") if j["name"] == "calib_tiny")
+    doc = {"format": gj.FORMAT_RESULTS, "jobs": {"calib_tiny": {"status": "ok", "timing": {"gpu_us": {"median": 1.31}}}}}
+    assert tc.run_time(doc, job) == 1.31
+    doc["jobs"]["calib_tiny"]["status"] = "runtime_error"
+    assert tc.run_time(doc, job) is None
+    f = tmp_path / "results.json"
+    f.write_text(json.dumps({"format": gj.FORMAT_RESULTS, "jobs": {"calib_tiny": {"status": "ok", "timing": {"gpu_us": {"median": 1.31}}}}}))
+    only = tc.load_cases([f])
+    assert [c.name for c in only] == ["calib_tiny"] and only[0].meas == 1.31
+
+
+# ----------------------------------------------------------------------------- the stated errors
+
+def test_in_sample_error(rows):
+    s = tc.summarize(rows)["in_sample"]
+    assert s["n"] == 23
+    assert s["median_abs"] < 0.02 and s["max_abs"] < 0.10 and s["within_25"] == s["n"]
+
+
+def test_held_out_error_is_reported_and_small(rows):
+    s = tc.summarize(rows)["held_out"]
+    assert s["n"] == 13
+    assert s["median_abs"] < 0.03 and s["max_abs"] < 0.10 and s["within_25"] == s["n"]
+    # the held-out cases are neighbours of fitted ones (the next size, the next width): not a test on unseen kernels
+    for r in rows:
+        assert r["split"] in ("fit", "held-out")
+
+
+def test_model_error_is_near_the_measurement_noise(rows):
+    s = tc.summarize(rows)
+    assert s["run_to_run_median"] < 0.02 and s["run_to_run_max"] < 0.10
+    assert s["all"]["median_abs"] < 0.03
+
+
+def test_the_matvec_gap_and_what_the_model_does_about_it(cases, consts):
+    n = tc.naive_matvec(cases, consts)
+    assert n["measured_us"] == pytest.approx(415, abs=5)
+    assert n["roofline_err"] < -0.35                       # unique bytes over streaming bandwidth: about 0.25 ms against 0.415 ms
+    assert abs(n["model_err"]) < 0.05                      # with the coalescing counters
+    assert n["no_counter_err"] < -0.30                     # without them the model has the roofline's gap back
+
+
+@pytest.mark.slow
+def test_leave_one_family_out_shows_which_constants_the_data_pins_down(cases, consts):
+    lofo = {r["family"]: r for r in tc.leave_family_out(cases, consts)}
+    for fam in ("copy", "alu", "tg_alu", "tg_copy"):
+        assert lofo[fam]["median_abs"] < 0.05 and lofo[fam]["max_abs"] < 0.25, fam      # structure carries over
+    assert lofo["matvec_f32"]["bias"] < -0.25              # the known gap: no other family teaches the stride penalty
+    assert lofo["dispatch"]["max_abs"] > 0.25              # one case fixes the dispatch cost: nothing else predicts it
+    assert lofo["matvec_f16"]["max_abs"] < 0.25            # f16 inherits the stride penalty from f32
+
+
+@pytest.mark.slow
+def test_the_fit_report_in_the_readme_is_current(cases, consts):
+    text = README.read_text()
+    assert tc.REPORT_BEGIN in text and tc.REPORT_END in text
+    block = text[text.index(tc.REPORT_BEGIN): text.index(tc.REPORT_END) + len(tc.REPORT_END)]
+    rows = tc.evaluate(cases, consts)
+    want = tc.readme_block(rows, tc.summarize(rows), consts, tc.DEFAULT_RUNS, tc.naive_matvec(cases, consts), tc.leave_family_out(cases, consts))
+    assert block == want, "validation/README.md is stale: run python3 -m metalemu.timing fit --report validation/README.md"
+    for r in rows:
+        assert r["case"] in block
+
+
+def test_cli_predict_and_show(tmp_path, capsys):
+    rep = tmp_path / "r.json"
+    rep.write_text(json.dumps({"counters": counters(1024, 16, 64, 64)}))
+    ops = tmp_path / "o.json"
+    ops.write_text(json.dumps({"fp32": 5000, "ilp": 2}))
+    assert T.main(["predict", str(rep), "--ops", str(ops), "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["total_us"] > 1.0 and set(out["breakdown"]) >= {"dispatch", "dram", "alu", "launch"} and out["binding"]
+    assert T.main(["show"]) == 0
+    assert "t_dispatch_us" in capsys.readouterr().out
+
+
+@pytest.mark.slow
+def test_emulator_counters_equal_the_analytic_ones_on_calib_jobs(tmp_path):
+    """The emulator's per-buffer 128-byte line counts (MSL_TRACE_LINES) equal analytic() on real calib jobs."""
+    import subprocess
+    names = "calib_tiny,calib_copy_f32_4mb,calib_alu_f32,calib_tg_copy_f32_wg32,calib_matvec_f32_1,calib_matvec_f16_2"
+    r = subprocess.run([sys.executable, str(REPO / "validation" / "run_emulator.py"), str(REPO / "validation" / "jobs" / "calib"),
+                        "--out", str(tmp_path), "--only", names], capture_output=True, text=True, cwd=REPO)
+    assert r.returncode == 0, r.stdout + r.stderr
+    got = [c for c in tc.load_cases(counters_dir=tmp_path) if c.counters_source == "emulator"]
+    assert len(got) == 6
+    for c in got:
+        a, _ = tc.analytic(c.job)
+        for k in ("threads", "threadgroups", "simdgroups", "barriers"):
+            assert c.counters[k] == a[k], (c.name, k)
+        for b, ab in a["buffers"].items():
+            for k in ("lines_read", "lines_written"):
+                assert c.counters["buffers"][b][k] == ab[k], (c.name, b, k)

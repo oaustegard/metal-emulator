@@ -1,0 +1,31 @@
+{
+ "format": "metal-job/1",
+ "name": "fx_ok",
+ "description": "stub control-flow fixture",
+ "source": "fixture.metal",
+ "kernel": "fx_ok",
+ "dispatch": {
+  "mode": "threads",
+  "grid": [256, 1, 1],
+  "threadgroup": [64, 1, 1]
+ },
+ "buffers": {
+  "1": {
+   "fill": "arange_f32",
+   "count": 256
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 1,
+   "dtype": "f32",
+   "exact": true,
+   "check_indices": [0, 255]
+  }
+ ],
+ "timing": {
+  "reps": 3,
+  "warmup": 1,
+  "inner": 4
+ }
+}

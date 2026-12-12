@@ -1,0 +1,5 @@
+{
+ "format": "metal-batch/1",
+ "description": "calib, then sweep.",
+ "jobs": ["calib/batch.json", "sweep/batch.json"]
+}

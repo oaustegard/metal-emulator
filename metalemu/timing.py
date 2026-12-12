@@ -1,0 +1,325 @@
+"""Predict the GPU time of one kernel dispatch on an Apple M5 Max from the counters of an emulator run.
+
+    python3 -m metalemu.timing predict REPORT.json [--ops OPS.json] [--no-priors]
+    python3 -m metalemu.timing show                 # the constants, with where each came from
+    python3 -m metalemu.timing fit [...]            # fit the constants to the calib jobs (metalemu.timing_calib)
+
+The quantity predicted is what validation/mac/metal_run.swift measures: the GPU time of one
+dispatch when dispatches follow each other in one command buffer (Metal's gpuStartTime to
+gpuEndTime for the pass, divided by the dispatches in it). It includes the per-dispatch cost and
+excludes command-buffer submission (about 140 us of wall time per submit-and-wait round trip).
+
+Inputs
+  counters  the `counters` object of a report (docs/DESIGN.md): threads, threadgroups, simdgroups,
+            barriers, simd_collectives, atomics, tg_bytes{read,write}, buffers{index: {read, write,
+            lines_read, lines_written}}. A whole report (with a "counters" key) is accepted. Two
+            optional per-buffer counters tell the model how scattered the accesses are:
+              simd_accesses  SIMD-group load/store instructions executed on the buffer
+              simd_lines     distinct 128-byte lines they touched, summed over those instructions
+            Their ratio is the coalescing factor (1 = the 32 lanes share a line, 32 = one line each).
+  ops       optional {fp32, fp16, conv, int, transcendental, ilp}: the arithmetic the kernel executed,
+            in ALU instructions (one fused multiply-add, add, compare, shift, address or loop-counter
+            op counts 1; memory instructions and branches do not), summed over all threads. fp16 is
+            half-precision arithmetic, conv is half<->float conversion (costed apart: on the M5 Max
+            a conversion costs several times a half FMA, see the fit report). `ilp` is the number
+            of independent dependency chains a thread runs (default 1). Another package supplies these; without them the ALU term is
+            None and the prediction is a lower bound.
+
+Model (all times in microseconds)
+  total = dispatch + max(launch, body)
+  body  = max(T) + overlap_leak * (sum(T) - max(T)),  T = {dram, alu, tg_memory, barriers, collectives, atomics}
+  dram  = mem_latency + sum_b(128 * lines_b / efficiency_b) / bandwidth(S)
+          bandwidth(S) falls from bw_cache to bw_dram as the traffic S = 128 * unique lines grows past cache_s0
+          efficiency_b = 1 / (1 + stride_penalty * (coalescing_b - 1) / 31)
+  alu   = max(ops_eq / min(peak, ilp * chain_rate),  (ops_eq / threads / ilp) * latency)
+          the second term is the serial floor of a grid too small to fill the GPU
+  launch = threadgroups * tg_launch_ns   (a front-end limit that does not overlap with the rest)
+Constants live in timing_constants.json, each with a status (fitted, derived or prior) and its
+provenance; a prediction names the priors it leaned on. Failures degrade to None, never to 0: a
+missing counter makes its term None and the total a lower bound (`lower_bound`).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+CONSTANTS_PATH = Path(__file__).with_name("timing_constants.json")
+LINE = 128                        # bytes per cache line the counters use
+TERMS = ("dram", "alu", "tg_memory", "barriers", "collectives", "atomics")
+OP_KEYS = ("fp32", "fp16", "conv", "int", "transcendental")
+
+
+class Constants:
+    """The model's constants: values plus status/provenance, loaded from timing_constants.json."""
+
+    def __init__(self, doc: dict):
+        self.doc = doc
+        self.entries: dict = doc["constants"]
+
+    @classmethod
+    def load(cls, path: Path | str | None = None) -> "Constants":
+        return cls(json.loads(Path(path or CONSTANTS_PATH).read_text()))
+
+    def __getitem__(self, name: str) -> float:
+        return self.entries[name]["value"]
+
+    def status(self, name: str) -> str:
+        return self.entries[name]["status"]
+
+    def is_prior(self, name: str) -> bool:
+        return self.entries[name]["status"] == "prior"
+
+    def with_values(self, **values) -> "Constants":
+        doc = json.loads(json.dumps(self.doc))
+        for k, v in values.items():
+            doc["constants"][k]["value"] = float(v)
+        return Constants(doc)
+
+    def values(self) -> dict:
+        return {k: e["value"] for k, e in self.entries.items()}
+
+    def dump(self, path: Path | str | None = None) -> None:
+        Path(path or CONSTANTS_PATH).write_text(json.dumps(self.doc, indent=1) + "\n")
+
+
+_DEFAULT: Constants | None = None
+
+
+def default_constants() -> Constants:
+    global _DEFAULT
+    if _DEFAULT is None:
+        _DEFAULT = Constants.load()
+    return _DEFAULT
+
+
+@dataclass
+class Prediction:
+    total_us: float
+    breakdown: dict                       # dispatch, dram, alu, tg_memory, barriers, collectives, atomics, launch, body (None = unknown)
+    binding: str                          # the resource that sets the time: dispatch, launch or a term of the body
+    lower_bound: bool                     # some term could not be computed, so total_us is a floor
+    assumptions: list = field(default_factory=list)
+    prior_terms: list = field(default_factory=list)   # terms above 1% of the total that lean on an unmeasured constant
+
+    def to_dict(self) -> dict:
+        return {"total_us": self.total_us, "binding": self.binding, "lower_bound": self.lower_bound,
+                "breakdown": self.breakdown, "assumptions": self.assumptions, "prior_terms": self.prior_terms}
+
+    def explain(self) -> str:
+        parts = [f"{k} {v:.3f}" for k, v in self.breakdown.items() if v is not None] + \
+                [f"{k} unknown" for k, v in self.breakdown.items() if v is None]
+        s = f"{self.total_us:.3f} us{' (lower bound)' if self.lower_bound else ''}, bound by {self.binding}: " + ", ".join(parts)
+        if self.prior_terms:
+            s += f"; leans on unmeasured constants in {', '.join(self.prior_terms)}"
+        return s
+
+
+def bandwidth_gbs(traffic_bytes: float, c: Constants) -> float:
+    """Streaming bandwidth in GB/s for a kernel whose unique traffic is `traffic_bytes`: bw_cache while
+    it fits the system-level cache, bw_dram once it is well past cache_s0."""
+    lo, hi = c["bw_dram_gbs"], c["bw_cache_gbs"]
+    x = max(traffic_bytes, 1.0) / (c["cache_s0_mb"] * 2**20)
+    return lo + (hi - lo) / (1.0 + x ** c["cache_p"])
+
+
+def _counters(report: dict) -> dict:
+    return report["counters"] if "counters" in report else report
+
+
+def _num(d: dict, key: str, where: str = "counters"):
+    v = d.get(key)
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 or not math.isfinite(v):
+        raise ValueError(f"{where}.{key} must be a finite number >= 0, got {v!r}")
+    return v
+
+
+def predict(counters: dict, ops: dict | None = None, constants: Constants | None = None, use_priors: bool = True) -> Prediction:
+    """Predicted GPU microseconds for one dispatch. See the module docstring for the model.
+
+    counters: the report's counters (or a whole report). ops: optional op counts. With use_priors=False a
+    term that needs an unmeasured constant is None instead of using its placeholder value."""
+    c = constants or default_constants()
+    k = _counters(counters)
+    assumptions: list[str] = []
+    prior_used: dict[str, set] = {}          # term -> prior constants it used
+
+    threads = _num(k, "threads")
+    if threads is None:
+        raise ValueError("counters.threads is required")
+    groups = _num(k, "threadgroups")
+    bd: dict = {t: None for t in TERMS}
+
+    def prior_ok(term: str, *names: str, what: str = "term") -> bool:
+        used = [n for n in names if c.is_prior(n)]
+        if used and not use_priors:
+            assumptions.append(f"{term}: needs unmeasured constants {used}; {what} omitted (use_priors=False)")
+            return False
+        if used:
+            prior_used.setdefault(term, set()).update(used)
+        return True
+
+    # ---- dispatch and launch
+    dispatch = c["t_dispatch_us"]
+    launch = None if groups is None else groups * c["tg_launch_ns"] * 1e-3
+    if groups is None:
+        assumptions.append("launch: counters.threadgroups missing")
+
+    # ---- DRAM
+    bufs = k.get("buffers")
+    if isinstance(bufs, dict) and bufs:
+        eff_bytes = 0.0
+        total_lines = 0.0
+        lpa_missing = False
+        for idx, b in bufs.items():
+            lr, lw = _num(b, "lines_read", f"buffers[{idx}]"), _num(b, "lines_written", f"buffers[{idx}]")
+            if lr is None or lw is None:
+                raise ValueError(f"buffers[{idx}] needs lines_read and lines_written")
+            lines = lr + lw
+            sa, sl = _num(b, "simd_accesses", f"buffers[{idx}]"), _num(b, "simd_lines", f"buffers[{idx}]")
+            if sa and sl is not None:
+                lpa = min(32.0, max(1.0, sl / sa))
+            else:
+                lpa = 1.0
+                if lines > 4:
+                    lpa_missing = True
+            eff = 1.0 / (1.0 + c["stride_penalty"] * (lpa - 1.0) / 31.0)
+            total_lines += lines
+            eff_bytes += LINE * lines / eff
+        if lpa_missing:
+            assumptions.append("dram: no simd_accesses/simd_lines for some buffer; assumed fully coalesced (1 line per SIMD access)")
+        traffic = LINE * total_lines
+        lat = c["mem_latency_us"] if total_lines > 0 and prior_ok("dram", "mem_latency_us", what="latency floor") else 0.0
+        bd["dram"] = lat + eff_bytes / (bandwidth_gbs(traffic, c) * 1e3)
+    else:
+        assumptions.append("dram: counters.buffers missing")
+
+    # ---- ALU
+    if ops is None:
+        assumptions.append("alu: no op counts given (ops=None)")
+    else:
+        for key in ops:
+            if key not in OP_KEYS and key != "ilp":
+                raise ValueError(f"unknown op-count key {key!r} (known: {OP_KEYS + ('ilp',)})")
+        vals = {key: _num(ops, key, "ops") for key in OP_KEYS}
+        if all(v is None for v in vals.values()):
+            assumptions.append("alu: op counts contain none of fp32, fp16, int, transcendental")
+        else:
+            ilp = ops.get("ilp", 1)
+            if not isinstance(ilp, (int, float)) or ilp < 1:
+                raise ValueError("ops.ilp must be >= 1")
+            if "ilp" not in ops:
+                assumptions.append("alu: ilp not given; assumed 1 independent chain per thread (an upper bound on ALU time)")
+            eq = ((vals["fp32"] or 0) + c["c_fp16"] * (vals["fp16"] or 0) + c["c_conv"] * (vals["conv"] or 0)
+                  + c["c_int"] * (vals["int"] or 0) + c["c_trans"] * (vals["transcendental"] or 0))
+            if (vals["transcendental"] or 0) and c.is_prior("c_trans"):
+                if use_priors:
+                    prior_used.setdefault("alu", set()).add("c_trans")
+                else:
+                    assumptions.append("alu: transcendental ops need the unmeasured c_trans; ALU term omitted")
+                    eq = None
+            if eq is not None:
+                rate = min(c["peak_rate_gops"], ilp * c["chain_rate_gops"])
+                tp = eq / (rate * 1e3)
+                serial = (eq / max(threads, 1) / ilp) * c["latency_ns"] * 1e-3 if prior_ok("alu", "latency_ns") else 0.0
+                bd["alu"] = max(tp, serial)
+
+    # ---- threadgroup memory, barriers, collectives, atomics (placeholder constants until tgbar jobs are measured)
+    tg = k.get("tg_bytes")
+    if isinstance(tg, dict) and "read" in tg and "write" in tg and prior_ok("tg_memory", "tg_bw_gbs"):
+        bd["tg_memory"] = (_num(tg, "read", "tg_bytes") + _num(tg, "write", "tg_bytes")) / (c["tg_bw_gbs"] * 1e3)
+    elif not isinstance(tg, dict):
+        assumptions.append("tg_memory: counters.tg_bytes missing")
+    nb = _num(k, "barriers")
+    if nb is None:
+        assumptions.append("barriers: counters.barriers missing")
+    elif groups is not None and prior_ok("barriers", "barrier_latency_ns", "tg_concurrency"):
+        bd["barriers"] = 0.0 if nb == 0 else nb / max(1.0, min(groups, c["tg_concurrency"])) * c["barrier_latency_ns"] * 1e-3
+    nc = _num(k, "simd_collectives")
+    sg = _num(k, "simdgroups")
+    if nc is None or sg is None:
+        assumptions.append("collectives: counters.simd_collectives or simdgroups missing")
+    elif prior_ok("collectives", "collective_latency_ns", "simd_concurrency"):
+        bd["collectives"] = 0.0 if nc == 0 else nc / max(1.0, min(sg, c["simd_concurrency"])) * c["collective_latency_ns"] * 1e-3
+    na = _num(k, "atomics")
+    if na is None:
+        assumptions.append("atomics: counters.atomics missing")
+    elif prior_ok("atomics", "atomic_ns"):
+        bd["atomics"] = na * c["atomic_ns"] * 1e-3
+
+    known = {t: v for t, v in bd.items() if v is not None}
+    if known:
+        mx = max(known.values())
+        body = mx + c["overlap_leak"] * (sum(known.values()) - mx)
+    else:
+        body = 0.0
+    lower = any(v is None for v in bd.values()) or launch is None
+    body_all = body if launch is None else max(body, launch)
+    total = dispatch + body_all
+
+    contenders = dict(known)
+    if launch is not None:
+        contenders["launch"] = launch
+    top, top_v = max(contenders.items(), key=lambda kv: kv[1]) if contenders else ("dispatch", 0.0)
+    binding = "dispatch" if dispatch >= top_v else top
+
+    prior_terms = sorted(t for t in prior_used if t in known and known[t] > 0.01 * total)
+    for t in prior_terms:
+        assumptions.append(f"{t}: uses unmeasured placeholder constants {sorted(prior_used[t])}")
+    breakdown = {"dispatch": dispatch, **bd, "launch": launch, "body": body_all if known or launch is not None else None}
+    return Prediction(total, breakdown, binding, lower, assumptions, prior_terms)
+
+
+# ------------------------------------------------------------------------------- command line
+
+def _cmd_show(args) -> int:
+    c = Constants.load(args.constants)
+    print(f"{c.doc.get('target', '')}\n")
+    print(f"{'constant':<22} {'value':>12} {'unit':<8} {'status':<8} provenance")
+    for name, e in c.entries.items():
+        print(f"{name:<22} {e['value']:>12.5g} {e.get('unit', ''):<8} {e['status']:<8} {e['provenance']}")
+    return 0
+
+
+def _cmd_predict(args) -> int:
+    report = json.loads(Path(args.report).read_text())
+    ops = json.loads(Path(args.ops).read_text()) if args.ops else None
+    p = predict(report, ops, Constants.load(args.constants), use_priors=not args.no_priors)
+    if args.json:
+        json.dump(p.to_dict(), sys.stdout, indent=1)
+        print()
+    else:
+        print(p.explain())
+        for a in p.assumptions:
+            print(f"  note: {a}")
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="python3 -m metalemu.timing", description=__doc__.split("\n")[0])
+    ap.add_argument("--constants", help="constants file (default: metalemu/timing_constants.json)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("show").set_defaults(fn=_cmd_show)
+    p = sub.add_parser("predict")
+    p.add_argument("report")
+    p.add_argument("--ops")
+    p.add_argument("--no-priors", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=_cmd_predict)
+    sub.add_parser("fit", help="fit the constants to the calib jobs (options: see metalemu.timing_calib)", add_help=False)
+    args, rest = ap.parse_known_args(argv)
+    if args.cmd == "fit":
+        from . import timing_calib
+        return timing_calib.main((["--constants", args.constants] if args.constants else []) + rest)
+    if rest:
+        ap.error(f"unrecognized arguments: {' '.join(rest)}")
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

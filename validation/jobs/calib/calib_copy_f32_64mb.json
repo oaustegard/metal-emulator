@@ -1,0 +1,41 @@
+{
+ "format": "metal-job/1",
+ "name": "calib_copy_f32_64mb",
+ "description": "copy_f32, 64 MB per buffer.",
+ "source": "kernels.metal",
+ "kernel": "copy_f32",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [32768, 8, 1],
+  "threadgroup": [64, 1, 1]
+ },
+ "buffers": {
+  "0": {
+   "inline": [["u32", 16777216], ["u32", 2097152], ["u32", 0], ["u32", 0], ["f32", 3.0], ["f32", 0.0], ["u32", 0], ["u32", 0]]
+  },
+  "1": {
+   "fill": "unit_f32",
+   "count": 16777216
+  },
+  "2": {
+   "fill": "zeros",
+   "bytes": 67108864
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "exact": true,
+   "save_bytes": 1048576,
+   "check_indices": [0, 1, 16777215]
+  }
+ ],
+ "meta": {
+  "calib": {
+   "kind": "bandwidth",
+   "kernel": "copy_f32",
+   "mb_per_buffer": 64
+  }
+ }
+}
