@@ -152,6 +152,7 @@ void report(const char* kind, Severity sev, const rt::Site& site, const std::str
 }
 
 void set_recovery(sigjmp_buf* jb) { g_recovery = jb; }
+void fault_at(uintptr_t, const std::string& detail) { report("fault", Severity::error, rt::Site{"", 0, 0}, detail); }
 void install_fault_handler() {}
 
 void prepare_thread() {
@@ -182,6 +183,8 @@ MSL_STUB_COV(4)
 MSL_STUB_COV(8)
 MSL_STUB_COV(16)
 #undef MSL_STUB_COV
+void __msl_det_access(void*, uint64_t, uint32_t, void*) {}
+void __msl_det_div(uint32_t, uint32_t, uint32_t) {}
 void __sanitizer_cov_trace_pc_guard_init(uint32_t*, uint32_t*) {}
 void __sanitizer_cov_trace_pc_guard(uint32_t*) {}
 }

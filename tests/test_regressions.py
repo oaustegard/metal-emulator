@@ -78,14 +78,9 @@ def test_last_tg_multithread_computes_the_sum(lasttg_mt):
     assert s == sum(range(1, 16 * 32 + 1))
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "false positive that survives WP-H (happens-before through atomics): when the partials are written by threads other than the "
-    "one that fences and bumps the counter (a threadgroup_barrier(mem_device) orders them before thread 0's fence), and several "
-    "threads of the last threadgroup read them after a threadgroup barrier, the cross-threadgroup RAW is still reported. This is "
-    "erisinky's last_tg() as k_mv (post=1), k_ctrl_apply and k_attn use it: those three decode cases still report races. "
-    "Hardware: correct. Missing edges: barrier(mem_device) -> release by thread 0, and thread 0's acquire -> barrier -> the other readers."))
 def test_last_tg_multithread_reports_no_race(lasttg_mt):
-    """erisinky's real use of the idiom."""
+    """erisinky's real use of the idiom: every thread writes, threadgroup_barrier(mem_device), thread 0 fences and
+    bumps the counter, threadgroup_barrier(mem_threadgroup), several threads of the last threadgroup read."""
     rep, _ = _run_mt(lasttg_mt)
     assert not rep.of_kind("race"), rep.format()
 
@@ -191,3 +186,298 @@ def test_stack_overflow_names_the_knob():
     f = rep.of_kind("fault")
     assert f and "stack overflow" in f[0]["message"] and "METALEMU_STACK_KB" in f[0]["message"] \
         and "64 KiB" in f[0]["message"], rep.format()
+
+
+# ---- independent review 2: detector gaps (docs/DESIGN.md "Detectors")
+
+def _bytes(*vals, dtype=np.uint32):
+    return host.Buffer.from_bytes(np.array(vals, dtype=dtype).tobytes())
+
+
+def _line(msl_file, text, nth=0):
+    """1-based line of the nth line of tests/msl/<msl_file> that contains `text`."""
+    hits = [i + 1 for i, ln in enumerate((MSL / msl_file).read_text().splitlines()) if text in ln]
+    return hits[nth]
+
+
+def _oob(rep):
+    return rep.of_kind("oob")
+
+
+@pytest.fixture(scope="module")
+def atomic_oob():
+    return _lib("atomic_oob.metal")
+
+
+@pytest.mark.parametrize("kernel,n,text", [("hist_add_oob", 8, "atomic_fetch_add_explicit(h + 4 + tid, 1u"),
+                                           ("hist_cas_oob", 8, "atomic_compare_exchange_weak_explicit(h + 4"),
+                                           ("hist_fadd_oob", 8, "atomic_fetch_add_explicit(h + 4 + tid, 1.0f")])
+def test_atomic_rmw_out_of_bounds_is_reported(atomic_oob, kernel, n, text):
+    """fetch_add / compare_exchange / the float CAS loop past the end of a 4-bin buffer (Important 1)."""
+    h = host.Buffer.zeros(16)
+    rep = atomic_oob.dispatch(kernel, threads=(n, 1, 1), threadgroup=(n, 1, 1), buffers={0: h})
+    d = _oob(rep)
+    assert d and d[0]["severity"] == "error" and d[0]["space"] == "device" and d[0]["buffer"] == 0, rep.format()
+    assert d[0]["offset"] >= 16 and d[0]["line"] == _line("atomic_oob.metal", text), d[0]
+    assert not rep.ok
+
+
+def test_atomic_rmw_in_bounds_is_clean_and_exact(atomic_oob):
+    h = host.Buffer.zeros(16)
+    rep = atomic_oob.dispatch("hist_add_ok", threads=(64, 1, 1), threadgroup=(32, 1, 1), buffers={0: h})
+    assert not rep.diagnostics, rep.format()
+    assert h.numpy(np.uint32).tolist() == [16, 16, 16, 16]
+
+
+def test_threadgroup_atomic_histogram_overflow_is_reported(atomic_oob):
+    """Bins 8..11 of an 8-bin threadgroup histogram do not corrupt the array behind it silently."""
+    o = host.Buffer.zeros(32)
+    rep = atomic_oob.dispatch("tg_hist_overflow", threads=(32, 1, 1), threadgroup=(32, 1, 1), buffers={0: o})
+    d = _oob(rep)
+    assert d and d[0]["space"] == "threadgroup" and d[0]["array"] == "h", rep.format()
+    assert d[0]["array_offset"] >= 32                    # past the 8 uints of h
+
+
+def test_atomic_rmw_on_uninitialised_threadgroup_memory_is_reported(atomic_oob):
+    """A counter nobody initialised (Important 6)."""
+    o = host.Buffer.zeros(4)
+    rep = atomic_oob.dispatch("tg_atomic_noinit", threads=(32, 1, 1), threadgroup=(32, 1, 1), buffers={0: o})
+    u = rep.of_kind("uninit")
+    assert u and u[0]["space"] == "threadgroup" and u[0]["line"] == _line("atomic_oob.metal", "atomic_fetch_add_explicit(&cnt, 1u", 0), rep.format()
+
+
+def test_initialised_threadgroup_atomic_is_clean(atomic_oob):
+    o = host.Buffer.zeros(4)
+    rep = atomic_oob.dispatch("tg_atomic_init_ok", threads=(32, 1, 1), threadgroup=(32, 1, 1), buffers={0: o})
+    assert not rep.diagnostics, rep.format()
+    assert o.numpy(np.uint32)[0] == 32
+
+
+@pytest.fixture(scope="module")
+def release_lib():
+    return _lib("release_order.metal")
+
+
+def _release(lib, kernel, mode):
+    d, f, s = host.Buffer.zeros(16), host.Buffer.zeros(4), host.Buffer.zeros(16)
+    return lib.dispatch(kernel, threadgroups=(2, 1, 1), threadgroup=(32, 1, 1), deterministic=True,
+                        buffers={0: d, 1: f, 2: _bytes(mode), 3: s})
+
+
+def test_write_before_a_release_is_ordered(release_lib):
+    assert not _release(release_lib, "late", 0).of_kind("race")
+    assert not _release(release_lib, "late_store", 0).of_kind("race")
+
+
+@pytest.mark.parametrize("kernel,mode", [("late", 1), ("late", 2), ("late", 3), ("late_store", 1)])
+def test_write_after_a_release_by_the_same_thread_is_a_race(release_lib, kernel, mode):
+    """The consumer can read before the later write lands (Important 2). Only the access after the release races."""
+    rep = _release(release_lib, kernel, mode)
+    races = rep.of_kind("race")
+    assert races and races[0]["class"] == "cross-threadgroup", rep.format()
+    if (kernel, mode) == ("late", 3):
+        assert {r["hazard"] for r in races} == {"RAW"} and all(r["offset"] == 4 for r in races), rep.format()  # data[1] only
+
+
+@pytest.fixture(scope="module")
+def adj():
+    return _lib("tg_adjacent.metal")
+
+
+def _adj(lib, kernel, idx=None, threads=32):
+    o = host.Buffer.zeros(256)
+    bufs = {0: o}
+    if idx is not None:
+        bufs[1] = _bytes(idx)
+    return lib.dispatch(kernel, threads=(threads, 1, 1), threadgroup=(threads, 1, 1), buffers=bufs), o
+
+
+def test_overflow_into_the_next_threadgroup_array_is_reported(adj):
+    rep, o = _adj(adj, "adj_overflow", 16)
+    d = _oob(rep)
+    assert d and d[0]["space"] == "threadgroup" and d[0]["array"] == "a" and d[0]["array_offset"] == 64, rep.format()
+    assert d[0]["access"] == "write" and d[0]["line"] == _line("tg_adjacent.metal", "a[idx] = 1.0f")
+    assert o.numpy(np.float32)[0] == 2.0                  # b[0] is intact: the write hit the gap
+
+
+def test_underflow_below_a_threadgroup_array_is_reported(adj):
+    rep, o = _adj(adj, "adj_underflow", 0)
+    d = _oob(rep)
+    assert d and d[0]["array"] == "b" and d[0]["array_offset"] == -4, rep.format()
+
+
+def test_two_gaps_away_is_still_outside_every_array(adj):
+    rep, _ = _adj(adj, "adj_far")
+    assert _oob(rep), rep.format()
+
+
+def test_adjacent_arrays_in_bounds_are_clean(adj):
+    rep, o = _adj(adj, "adj_ok")
+    assert not rep.diagnostics, rep.format()
+    assert o.numpy(np.float32)[0] == 6.0
+
+
+def test_threadgroup_limit_counts_only_the_arrays_not_the_gaps(adj):
+    rep, o = _adj(adj, "adj_limit", threads=1)           # exactly 32 KiB of arrays
+    assert not rep.of_kind("tg_overflow") and not rep.diagnostics, rep.format()
+    assert o.numpy(np.float32)[0] == 6.0
+    rep, _ = _adj(adj, "adj_limit_over", threads=1)      # 4 bytes more
+    over = rep.of_kind("tg_overflow")
+    assert over and over[0]["used"] == 32768 and over[0]["limit"] == 32768 and over[0]["requested"] == 4, rep.format()
+
+
+@pytest.fixture(scope="module")
+def mem_lib():
+    return _lib("mem_ranges.metal")
+
+
+def _structs(n_elems, size):
+    return host.Buffer.zeros(n_elems * size), host.Buffer.from_numpy(np.arange(n_elems * size // 4, dtype=np.float32))
+
+
+@pytest.mark.parametrize("kernel,size", [("copy_s3", 12), ("copy_s16", 64)])
+def test_struct_copy_read_out_of_bounds_is_reported(mem_lib, kernel, size):
+    """o[i] = in[i + 1] on the last element reads past the end of `in` (Important 4)."""
+    o, i = _structs(4, size)
+    rep = mem_lib.dispatch(kernel, threads=(4, 1, 1), threadgroup=(4, 1, 1), buffers={0: o, 1: i, 2: _bytes(1)})
+    d = _oob(rep)
+    assert d and d[0]["buffer"] == 1 and d[0]["access"] == "read" and d[0]["offset"] > 0, rep.format()
+
+
+def test_struct_copy_write_out_of_bounds_is_reported(mem_lib):
+    o, i = _structs(4, 12)
+    rep = mem_lib.dispatch("copy_s3_write", threads=(4, 1, 1), threadgroup=(4, 1, 1), buffers={0: o, 1: i, 2: _bytes(1)})
+    d = _oob(rep)
+    assert d and d[0]["buffer"] == 0 and d[0]["access"] == "write", rep.format()
+
+
+def test_struct_copy_in_bounds_is_clean_and_copies(mem_lib):
+    o, i = _structs(4, 12)
+    rep = mem_lib.dispatch("copy_s3", threads=(4, 1, 1), threadgroup=(4, 1, 1), buffers={0: o, 1: i, 2: _bytes(0)})
+    assert not rep.diagnostics, rep.format()
+    assert o.numpy(np.float32).tolist() == list(range(12))
+
+
+def test_device_to_threadgroup_struct_copy_has_no_false_uninit(mem_lib):
+    """Correct code: copy, barrier, read. The copy is a write, so nothing is uninitialised."""
+    o, i = host.Buffer.zeros(128), host.Buffer.from_numpy(np.arange(16, dtype=np.float32))
+    rep = mem_lib.dispatch("d2tg", threads=(32, 1, 1), threadgroup=(32, 1, 1), buffers={0: o, 1: i})
+    assert not rep.diagnostics, rep.format()
+    assert o.numpy(np.float32)[:32].tolist() == [float(t % 16) for t in range(32)]
+
+
+def test_struct_copy_into_threadgroup_memory_races_without_a_barrier(mem_lib):
+    o, i = host.Buffer.zeros(128), host.Buffer.from_numpy(np.arange(16, dtype=np.float32))
+    rep = mem_lib.dispatch("d2tg_nobarrier", threads=(32, 1, 1), threadgroup=(32, 1, 1), buffers={0: o, 1: i})
+    races = rep.of_kind("race")
+    assert races and races[0]["space"] == "threadgroup" and races[0]["hazard"] == "RAW", rep.format()
+
+
+def test_struct_copy_races_across_threadgroups(mem_lib):
+    o, i = host.Buffer.zeros(64), host.Buffer.from_numpy(np.arange(32, dtype=np.float32))
+    rep = mem_lib.dispatch("dev_copy_race", threadgroups=(2, 1, 1), threadgroup=(32, 1, 1), buffers={0: o, 1: i})
+    races = rep.of_kind("race")
+    assert races and races[0]["class"] == "cross-threadgroup" and races[0]["hazard"] == "WAW", rep.format()
+
+
+# ---- integer division: Metal does not trap
+
+SDIV_IN = np.array([-7, 0, -2**31, -1], dtype=np.int32)
+
+
+@pytest.fixture(scope="module")
+def div_checked():
+    return _lib("int_div.metal", flavour="checked")
+
+
+@pytest.fixture(scope="module")
+def div_fast():
+    return _lib("int_div.metal", flavour="fast")
+
+
+def _div(lib, kernel, data=SDIV_IN, n=16, **kw):
+    out = host.Buffer.zeros(n)
+    rep = lib.dispatch(kernel, threads=(1, 1, 1), threadgroup=(1, 1, 1),
+                       buffers={0: out, 1: host.Buffer.from_bytes(np.ascontiguousarray(data).tobytes())}, **kw)
+    return rep, out
+
+
+def test_checked_integer_division_edges_report_and_continue(div_checked):
+    rep, out = _div(div_checked, "sdiv_edges")
+    f = rep.of_kind("fault")
+    assert len(f) == 4 and all(d["severity"] == "error" for d in f), rep.format()
+    assert sorted(d["line"] for d in f) == [_line("int_div.metal", t) for t in ("o[0] = x / z;", "o[1] = x % z;", "o[2] = mn / m1;", "o[3] = mn % m1;")]
+    msgs = " ".join(d["message"] for d in f)
+    assert "division by zero" in msgs and "remainder by zero" in msgs and "INT_MIN / -1" in msgs and "INT_MIN % -1" in msgs
+    # x / 0 = 0, x % 0 = x, INT_MIN / -1 = INT_MIN, INT_MIN % -1 = 0 (Mac decides: validation/jobs/probes)
+    assert out.numpy(np.int32)[:4].tolist() == [0, -7, -2**31, 0]
+
+
+def test_checked_unsigned_division_by_zero(div_checked):
+    rep, out = _div(div_checked, "udiv_edges", np.array([7, 0], dtype=np.uint32))
+    f = rep.of_kind("fault")
+    assert len(f) == 2 and "division by zero" in f[0]["message"], rep.format()
+    assert out.numpy(np.uint32)[:2].tolist() == [0, 7]
+
+
+def test_checked_vector_division_edges(div_checked):
+    data = np.array([10, -7, -2**31, 9, 0, 0, -1, 3], dtype=np.int32)     # in[0] / in[1] lane-wise
+    rep, out = _div(div_checked, "vdiv_edges", data, n=32)
+    assert len(rep.of_kind("fault")) == 2, rep.format()
+    assert out.numpy(np.int32)[:8].tolist() == [0, 0, -2**31, 3, 10, -7, 0, 0]
+
+
+@pytest.mark.parametrize("which", ["div_checked", "div_fast"])
+def test_division_that_cannot_trap_is_clean(which, request):
+    rep, out = _div(request.getfixturevalue(which), "div_ok", np.array([-7, 0, 2, 0], dtype=np.int32))
+    assert not rep.diagnostics, rep.format()
+    assert out.numpy(np.int32)[:3].tolist() == [-3, -1, -1]
+
+
+def test_fast_flavour_division_trap_is_a_fault_not_a_dead_process(div_fast):
+    """SIGFPE kills the Python process unless the scheduler turns it into a diagnostic (Important 7)."""
+    rep, _ = _div(div_fast, "sdiv_edges")
+    f = rep.of_kind("fault")
+    assert f and f[0]["severity"] == "error", rep.format()
+    # clang merges x / z and x % z into one idiv, so the instruction's line is either of the two
+    assert f[0]["line"] in (_line("int_div.metal", "o[0] = x / z;"), _line("int_div.metal", "o[1] = x % z;")), rep.format()
+    assert "division by zero" in f[0]["message"]
+    rep, _ = _div(div_fast, "sdiv_edges", np.array([-7, 5, -2**31, -1], dtype=np.int32))   # only the overflow traps
+    f = rep.of_kind("fault")
+    assert f and "overflow" in f[0]["message"], rep.format()
+    assert f[0]["line"] in (_line("int_div.metal", "o[2] = mn / m1;"), _line("int_div.metal", "o[3] = mn % m1;")), rep.format()
+    rep, out = _div(div_fast, "div_ok", np.array([-7, 0, 2, 0], dtype=np.int32))          # the next dispatch still works
+    assert not rep.diagnostics and out.numpy(np.int32)[0] == -3
+
+
+# ---- an index that clears the redzone and lands in another bound buffer
+
+@pytest.fixture(scope="module")
+def far_lib():
+    return _lib("far_index.metal")
+
+
+def _far(lib, kernel):
+    a, b = host.Buffer.zeros(1024), host.Buffer.zeros(1024)
+    delta = np.int64((b.gpu_address - a.gpu_address) // 4)
+    rep = lib.dispatch(kernel, threads=(4, 1, 1), threadgroup=(4, 1, 1),
+                       buffers={0: a, 1: b, 2: host.Buffer.from_bytes(delta.tobytes())})
+    return rep, b
+
+
+def test_index_jumping_into_another_buffer_is_out_of_bounds(far_lib):
+    rep, _ = _far(far_lib, "far_write")
+    d = _oob(rep)
+    assert d and d[0]["buffer"] == 0 and d[0]["access"] == "write" and abs(d[0]["offset"]) > 4096, rep.format()
+
+
+def test_in_bounds_accesses_to_two_buffers_are_clean(far_lib):
+    a, b = host.Buffer.zeros(64), host.Buffer.zeros(64)
+    rep = far_lib.dispatch("near_write", threads=(4, 1, 1), threadgroup=(4, 1, 1), buffers={0: a, 1: b})
+    assert not rep.diagnostics, rep.format()
+
+
+def test_unattributable_pointer_keeps_the_documented_limit(far_lib):
+    """A pointer built by integer arithmetic has no base the pass can name: only the redzone and guard page apply."""
+    rep, b = _far(far_lib, "far_write_walk")
+    assert not _oob(rep)            # DESIGN.md "Bounds": the limit

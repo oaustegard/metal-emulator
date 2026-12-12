@@ -174,23 +174,43 @@ per OS thread, both in `runtime/src/detect_ext.h`).
 - **Uninitialised reads**: a read of a threadgroup word no thread wrote since
   threadgroup start.
 - Atomic operations are bracketed by `rt::atomic_begin`/`rt::atomic_end`,
-  and the callbacks ignore accesses in between, so atomic loads and stores are
-  never races, uninitialised reads or counted. Read-modify-write instructions
-  (`atomicrmw`, `cmpxchg`) emit no callback at all. Bounds still apply to
-  atomic accesses.
-- **Blind spots.** Sanitizer coverage does not see `llvm.memcpy` (trivial struct
-  copies of 12 or 16 bytes), or accesses wider than 16 bytes; the vector classes
-  have user-provided copy operations so their copies stay visible.
+  and the callbacks ignore accesses in between for races, uninitialised reads and
+  counters. Bounds apply to every atomic access, read-modify-writes included.
+  An atomic RMW on never-written threadgroup memory is an `uninit` (a forgotten counter init).
+- **The IR pass (`metalemu/detir.py`).** Sanitizer coverage calls back for plain loads and
+  stores of 1 to 16 bytes only. The checked flavour therefore compiles C++ -> optimised IR ->
+  `detir.instrument` -> object (code generation only, `-disable-llvm-passes` on the second step;
+  `METALEMU_DET_REOPT=1` re-optimises). The pass adds, each with the guarded instruction's `!dbg`:
+  `__msl_det_access(p, len, mode, base)` before every `atomicrmw`/`cmpxchg` (read+write, atomic),
+  `llvm.memcpy`/`memmove` (source read, destination write, runtime length) and `llvm.memset`;
+  and a guard on every `sdiv/udiv/srem/urem` whose divisor is not a constant that cannot trap.
+  Compile cost on erisinky's engine unit (311 kernels, jail): 2.5 s -> 3.3 s; e2e kernels +0 to 30 %.
+- **Integer division.** Metal does not trap. The checked flavour records a `fault` error and continues
+  with x / 0 = 0, x % 0 = x, INT_MIN / -1 = INT_MIN, INT_MIN % -1 = 0 (the ARM64 results; "Mac decides":
+  `validation/jobs/probes/probe_int_div_edge.json`). The fast flavour cannot guard: SIGFPE is caught
+  by the scheduler, which records a `fault` ("integer division by zero" / "overflow", decoded from the
+  faulting x86 `div`/`idiv`; the line is the instruction's, and clang merges `/` and `%` of equal
+  operands into one) and aborts the dispatch like any other fault.
+- **Bounds beyond the redzone.** A load/store/RMW whose address is a GEP chain on another pointer value
+  (a kernel argument, typically) is checked against that base: landing in a different registered
+  mapping than the base's is an `oob` against the base's buffer. Limit: pointers without such a base
+  (induction pointers, `inttoptr`, pointers loaded from memory) and thread-local arrays are covered only by the
+  4 KiB redzone and the guard page, so an index that jumps past both into another bound buffer is silent.
+- **Threadgroup arrays** are separated by a 64-byte poisoned gap (not counted against the 32 KiB limit);
+  an access in a gap or below the first array is `oob` with `array`, `array_offset` and `array_size` naming
+  the nearest array. An overflow of more than the gap into the next array is not distinguishable from an
+  in-bounds access of it.
+- **Blind spots.** Loads and stores wider than 16 bytes (not memcpy) are not seen;
   `simdgroup_barrier(mem_device)` does not order device accesses.
 - **Happens-before through atomics** (device races; `detect.cpp`, "Happens-before through
   atomics"): a sparse vector clock per threadgroup over device epochs. A device-scope
   `mem_device` fence with order >= release, or an atomic store/RMW with order >= release,
   snapshots what the writing thread can claim (earlier-epoch accesses of its threadgroup, its
-  own current-epoch accesses, whatever it acquired); a later atomic store/RMW by that thread
+  own current-epoch accesses up to the release, whatever it acquired; a thread's later accesses carry a larger release count and are not covered); a later atomic store/RMW by that thread
   publishes the snapshot to the location (RMW joins, store replaces). A load/RMW of the
   location reads it: at once for acquire orders, else at the thread's next acquire fence. The
   knowledge covers that thread's later accesses and reaches its threadgroup's other threads at
-  `threadgroup_barrier(mem_device)`. Relaxed atomics without a fence create no edge. Limits:
+  the next `threadgroup_barrier` of any flags (erisinky's last_tg acquires in thread 0, then barriers with `mem_threadgroup`). This is more lenient than Metal's memory model, which orders device memory only for barriers with `mem_device`; Apple GPUs make the data visible in practice, and the emulator follows the hardware here, so a kernel relying on it is not flagged. Relaxed atomics without a fence create no edge. Limits:
   threadgroup-scope fences and atomics on threadgroup memory create none; `consume` is
   `acquire`; a failed CAS publishes as a successful one; a write after reads by several
   unordered threadgroups is still reported when one reader's identity is lost (conservative);

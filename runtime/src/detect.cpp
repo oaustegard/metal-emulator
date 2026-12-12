@@ -403,9 +403,19 @@ std::atomic<uint64_t> g_sub_next{0};
 std::atomic<uint64_t> g_shadow_bytes{0};
 uint64_t g_shadow_cap = kDefaultShadowMB << 20;
 
+// A device access is stamped with (device epoch << kSubBits | sub). sub counts the releases the accessing
+// thread has performed in this threadgroup (see "Happens-before through atomics"): accesses a thread
+// makes after one of its releases carry a larger sub, so that release does not cover them. Ordering
+// between threads of one threadgroup compares the epoch part only.
+constexpr unsigned kSubBits = 10;
+constexpr uint32_t kSubMax = (1u << kSubBits) - 1;
+constexpr uint32_t kEpochMax = (1u << (32 - kSubBits)) - 1;
+inline uint32_t ep_of(uint32_t stamp) { return stamp >> kSubBits; }
+inline uint32_t sub_of(uint32_t stamp) { return stamp & kSubMax; }
+
 struct DCtx {
     uint32_t tg1;  // threadgroup + 1
-    uint32_t ep;   // device epoch of the threadgroup
+    uint32_t ep;   // device epoch of the threadgroup, with the accessing thread's release count in the low bits
     uint32_t tid;
     uint8_t mask;
     const Worker* hb;  // non-null only when this worker has acquired cross-threadgroup knowledge
@@ -445,7 +455,7 @@ void dev_apply(DCell& u, const DCtx& c, bool wr, uint64_t pc, DHits& h, uint64_t
         uint32_t wtid = (wb >> 20) & 0xFFF;
         uint8_t wmask = (wb >> 16) & 0xF;
         bool same_thread = wtg1 == c.tg1 && wtid == c.tid;
-        bool unord = wtg1 != c.tg1 ? !(c.hb && hb_covers(c.hb, wtg1, wep, wtid)) : wep == c.ep;
+        bool unord = wtg1 != c.tg1 ? !(c.hb && hb_covers(c.hb, wtg1, wep, wtid)) : ep_of(wep) == ep_of(c.ep);
         if ((wmask & m) && !same_thread && unord) {
             DHit* slot = wr ? &h.waw : &h.raw;
             if (!slot->set)
@@ -462,7 +472,7 @@ void dev_apply(DCell& u, const DCtx& c, bool wr, uint64_t pc, DHits& h, uint64_t
             uint8_t rmask = (rb >> 16) & 0xF;
             bool multi = (rb >> 15) & 1, xtg = (rb >> 14) & 1;
             bool other_tg = rtg1 != c.tg1;
-            bool same_ctx = !other_tg && rep == c.ep;  // the recorded reader is unordered with us
+            bool same_ctx = !other_tg && ep_of(rep) == ep_of(c.ep);  // the recorded reader is unordered with us
             if (rmask & m) {
                 if (other_tg && !xtg && c.hb && hb_covers(c.hb, rtg1, rep, rtid)) {
                     // the one recorded reader is another threadgroup's, and it happens-before us
@@ -498,7 +508,7 @@ void dev_apply(DCell& u, const DCtx& c, bool wr, uint64_t pc, DHits& h, uint64_t
         } else if (rtg1 != c.tg1) {
             st(u.ra, nra);
             st(u.rb, pack(m, false, true, 0));
-        } else if (rep != c.ep) {
+        } else if (ep_of(rep) != ep_of(c.ep)) {
             st(u.ra, nra);
             st(u.rb, pack(m, false, xtg, 0));
         } else if (rtid != c.tid) {
@@ -508,8 +518,9 @@ void dev_apply(DCell& u, const DCtx& c, bool wr, uint64_t pc, DHits& h, uint64_t
             } else {
                 st(u.rb, pack(m, false, xtg, 0));
             }
-        } else if ((rmask | m) != rmask) {
-            st(u.rb, (rb & ~(0xFull << 16)) | (uint64_t)(rmask | m) << 16);
+        } else {
+            if (sub_of(c.ep) > sub_of(rep)) st(u.ra, nra);  // the record keeps this reader's latest release count
+            if ((rmask | m) != rmask) st(u.rb, (rb & ~(0xFull << 16)) | (uint64_t)(rmask | m) << 16);
         }
     }
 }
@@ -523,6 +534,7 @@ void dev_apply(DCell& u, const DCtx& c, bool wr, uint64_t pc, DHits& h, uint64_t
 constexpr uint32_t kAnyTid = 0xFFFFFFFFu;
 struct CE {
     uint32_t tg1, E, tid;
+    uint32_t S;  // with tid: accesses of thread tid in epoch E whose release count is <= S
 };
 using Clk = std::vector<CE>;
 
@@ -565,6 +577,11 @@ struct SgCo {
     std::vector<CoTg> tg;
 };
 
+struct TgReg {
+    uint64_t off, size;  // from the arena start
+    const char* name;
+};
+
 struct Worker {
     // thread context
     uint32_t tg = 0, tid = 0, sg = 0, lane = 0;
@@ -572,6 +589,7 @@ struct Worker {
     uint32_t nthreads = 0;
     uint32_t atomic_depth = 0;
     uint32_t tg_epoch = 1, dev_epoch = 1;
+    std::vector<uint16_t> hb_sub;  // per thread: releases performed so far (stamps its later device accesses)
     std::vector<uint32_t> se;
     // arena
     uintptr_t arena_lo = 0, arena_hi = 0;
@@ -582,6 +600,8 @@ struct Worker {
     size_t ncells = 0;
     uint32_t gen = 0;
     uint32_t nregions = 0;
+    std::vector<TgReg> tgr;  // the threadgroup's arrays, for naming the one an access overflowed
+    bool rmw = false;        // the access in flight is the read half of an atomic read-modify-write
     std::vector<SubCell> subs;
     // counters
     uint64_t tg_rd = 0, tg_wr = 0;
@@ -630,6 +650,7 @@ void reset_worker(Worker& w) {
     w.arena_rz = 0;
     w.arena_id = 0;
     w.nregions = 0;
+    w.tgr.clear();
     w.subs.clear();
     w.tg_rd = w.tg_wr = 0;
     w.tg_sa = w.tg_conf = w.co_overflows = 0;
@@ -710,7 +731,10 @@ void clk_join(Clk& a, const Clk& b) {
         else {
             CE x = a[i++], y = b[j++];
             if (y.E > x.E) x = y;
-            else if (y.E == x.E && y.tid != x.tid) x.tid = kAnyTid;
+            else if (y.E == x.E) {
+                if (y.tid != x.tid) { x.tid = kAnyTid; x.S = 0; }
+                else if (y.S > x.S) x.S = y.S;
+            }
             out.push_back(x);
         }
     }
@@ -725,7 +749,8 @@ inline bool clk_covers(const Clk& c, uint32_t tg1, uint32_t ep, uint32_t tid) {
         else hi = mid;
     }
     if (lo == c.size() || c[lo].tg1 != tg1) return false;
-    return ep < c[lo].E || (ep == c[lo].E && tid == c[lo].tid);
+    const uint32_t e = ep_of(ep);
+    return e < c[lo].E || (e == c[lo].E && tid == c[lo].tid && sub_of(ep) <= c[lo].S);
 }
 
 bool hb_covers(const Worker* w, uint32_t tg1, uint32_t ep, uint32_t tid) {
@@ -740,9 +765,15 @@ Clk hb_snapshot(Worker& w, uint32_t t) {
     Clk c = w.hb_T;
     auto it = w.hb_P.find(t);
     if (it != w.hb_P.end()) clk_join(c, it->second);
-    Clk own{CE{w.tg + 1, w.dev_epoch, t}};
+    // Everything before this point in t's program order: t's own release count marks where it ends.
+    Clk own{CE{w.tg + 1, w.dev_epoch, t, t < w.hb_sub.size() ? (uint32_t)w.hb_sub[t] : 0u}};
     clk_join(c, own);
     return c;
+}
+
+// After a release the thread's later accesses are not covered by it.
+inline void hb_bump(Worker& w, uint32_t t) {
+    if (t < w.hb_sub.size() && w.hb_sub[t] < kSubMax) w.hb_sub[t]++;
 }
 
 inline bool hb_device_addr(const void* addr) {
@@ -785,8 +816,8 @@ void fill_thread(Worker& w, Diag& d) {
 // ============================================================================
 // Emitters
 // ============================================================================
-void emit_oob(Worker& w, Space space, int32_t buffer, int64_t offset, uint32_t bytes, bool wr,
-              uint64_t size, bool has_size, uint64_t pc, bool guard = false, uint64_t addr = 0) {
+Diag* emit_oob(Worker& w, Space space, int32_t buffer, int64_t offset, uint32_t bytes, bool wr,
+               uint64_t size, bool has_size, uint64_t pc, bool guard = false, uint64_t addr = 0) {
     DKey k;
     k.kind = K_OOB;
     k.space = space;
@@ -795,7 +826,7 @@ void emit_oob(Worker& w, Space space, int32_t buffer, int64_t offset, uint32_t b
     k.sign = offset < 0 ? 0 : 1;
     bool created;
     Diag* d = find_or_add(w, k, &created);
-    if (!d || !created) return;
+    if (!d || !created) return nullptr;
     d->sev = 1;
     d->offset = offset;
     d->has_offset = true;
@@ -808,6 +839,7 @@ void emit_oob(Worker& w, Space space, int32_t buffer, int64_t offset, uint32_t b
     d->addr = addr;
     d->has_addr = guard;
     fill_thread(w, *d);
+    return d;
 }
 
 void emit_unsupported(Worker& w, const std::string& what) {
@@ -970,7 +1002,7 @@ void device_race(Worker& w, Region& R, const Binding& b, uintptr_t a, unsigned n
     if (!sh) return;
     DCtx c;
     c.tg1 = w.tg + 1;
-    c.ep = w.dev_epoch;
+    c.ep = w.dev_epoch << kSubBits | (w.tid < w.hb_sub.size() ? w.hb_sub[w.tid] : 0u);
     c.tid = std::min<uint32_t>(w.tid, 0xFFF);
     c.hb = w.hb_on ? &w : nullptr;
     uint64_t off = a - R.lo;
@@ -1165,7 +1197,22 @@ void buffer_access(Worker& w, Region& R, uintptr_t a, unsigned n, bool wr, uint6
 }
 
 void emit_arena_oob(Worker& w, uintptr_t a, unsigned n, bool wr, uint64_t pc) {
-    emit_oob(w, S_THREADGROUP, -1, (int64_t)a - (int64_t)w.arena_lo, n, wr, w.arena_hi - w.arena_lo, true, pc);
+    Diag* d = emit_oob(w, S_THREADGROUP, -1, (int64_t)a - (int64_t)w.arena_lo, n, wr, w.arena_hi - w.arena_lo, true, pc);
+    if (!d || w.tgr.empty()) return;
+    // Name the array the access overflowed (or underflowed): the nearest one, the earlier on a tie.
+    const int64_t off = (int64_t)a - (int64_t)w.arena_lo;
+    const TgReg* best = nullptr;
+    uint64_t best_d = ~0ull;
+    for (const TgReg& r : w.tgr) {
+        uint64_t dist = off < (int64_t)r.off ? r.off - (uint64_t)off
+                        : (uint64_t)off >= r.off + r.size ? (uint64_t)off - (r.off + r.size) + 1 : 0;
+        if (dist < best_d) { best_d = dist; best = &r; }
+    }
+    if (!best) return;
+    std::string body = "\"array\":";
+    json::escape_into(body, best->name, strlen(best->name));
+    body += ",\"array_offset\":" + std::to_string(off - (int64_t)best->off) + ",\"array_size\":" + std::to_string(best->size);
+    d->detail = body;
 }
 
 void emit_uninit(Worker& w, uint64_t off, unsigned n, uint64_t pc) {
@@ -1195,16 +1242,21 @@ void arena_access(Worker& w, uintptr_t a, unsigned n, bool wr, uint64_t pc, uint
     if (!w.cells || !w.in_tg || !(fl & (MSL_CHECK_BOUNDS | MSL_CHECK_RACES | MSL_CHECK_UNINIT))) return;
     const uint64_t off = a - w.arena_lo;
     const uint64_t w0 = off >> 2, w1 = (off + n - 1) >> 2;
-    const bool check_alloc = (fl & MSL_CHECK_BOUNDS) && w.nregions && !atomic;
+    // Bounds apply to atomic accesses too (a histogram bin past the end is the classic bug).
+    const bool check_alloc = (fl & MSL_CHECK_BOUNDS) && w.nregions;
     if (!(fl & (MSL_CHECK_RACES | MSL_CHECK_UNINIT)) || atomic) {
-        // Cheap path: allocation check only (and init bits for atomics).
-        for (uint64_t wi = w0; wi <= w1 && wi < w.ncells; wi++) {
-            if (check_alloc && w.agen[wi] != w.gen) {
-                emit_arena_oob(w, a, n, wr, pc);
-                break;
+        // Cheap path: allocation check; and, for atomics, init bits (a read-modify-write also reports
+        // a read of never-written memory: a forgotten counter initialisation).
+        if (check_alloc) {
+            for (uint64_t wi = w0; wi <= w1 && wi < w.ncells; wi++) {
+                if (w.agen[wi] != w.gen) {
+                    emit_arena_oob(w, a, n, wr, pc);
+                    break;
+                }
             }
         }
         if (atomic && wr) {
+            bool uninit_done = false;
             for (uint64_t wi = w0; wi <= w1 && wi < w.ncells; wi++) {
                 uint64_t wstart = wi * 4;
                 uint32_t lo_b = (uint32_t)(std::max<uint64_t>(off, wstart) - wstart);
@@ -1215,7 +1267,13 @@ void arena_access(Worker& w, uintptr_t a, unsigned n, bool wr, uint64_t pc, uint
                     cell.gen = w.gen;
                     cell.c.a.tid2 = cell.c.b.tid2 = kNoTid;
                 }
-                cell.init |= (uint8_t)(((1u << hi_b) - 1) & ~((1u << lo_b) - 1));
+                const uint8_t m = (uint8_t)(((1u << hi_b) - 1) & ~((1u << lo_b) - 1));
+                if (w.rmw && (fl & MSL_CHECK_UNINIT) && (cell.init & m) != m && !uninit_done &&
+                    (!check_alloc || w.agen[wi] == w.gen)) {
+                    uninit_done = true;
+                    emit_uninit(w, wstart + lo_b, n, pc);
+                }
+                cell.init |= m;
             }
         }
         return;
@@ -1306,6 +1364,32 @@ __attribute__((noinline)) void on_access(uint16_t id, uintptr_t a, unsigned n, b
         }
         arena_access(w, a, n, wr, pc, fl);
     }
+}
+
+// The region an address belongs to (page map plus extent check), or null.
+Region* region_at(uintptr_t a) {
+    uint16_t id = lookup(a);
+    if (!id) return nullptr;
+    if (id == kAmbiguous) return scan_regions(a);
+    Region* R = &g_regions[id];
+    return (a >= R->elo && a < R->ehi) ? R : nullptr;
+}
+
+// An access whose address derives from a pointer into bound buffer B (the IR pass names that base)
+// but lands in a different mapping: an index so large it jumped over the redzone. Reported against
+// B. Returns true when it is one, so the caller does not also treat the bytes as a valid access of
+// the buffer they landed in.
+bool base_escape(uintptr_t a, uintptr_t base, unsigned n, bool wr, uint64_t pc) {
+    Region* RB = region_at(base);
+    if (!RB || RB->kind != R_BUFFER || base < RB->lo || base > RB->hi) return false;
+    Region* RP = region_at(a);
+    if (!RP || RP == RB) return false;
+    Worker& w = cur();
+    const Binding* b = nearest_binding(*RB, base);
+    int64_t off = (int64_t)a - (int64_t)(b ? b->ptr : RB->lo);
+    Diag* d = emit_oob(w, S_DEVICE, b ? b->index : -1, off, n, wr, b ? b->size : RB->hi - RB->lo, true, pc);
+    if (d) d->detail = "\"message\":\"the address derives from a pointer into this buffer but lands in another one\"";
+    return true;
 }
 
 }  // namespace
@@ -1620,6 +1704,7 @@ void begin_threadgroup(uint32_t tg_linear, void* arena, size_t arena_size, size_
     w.nthreads = nthreads;
     w.atomic_depth = 0;
     w.tg_epoch = w.dev_epoch = 1;
+    w.hb_sub.assign(nthreads + 1, 0);
     w.hb_on = false;
     w.hb_T.clear();
     w.hb_P.clear();
@@ -1629,6 +1714,7 @@ void begin_threadgroup(uint32_t tg_linear, void* arena, size_t arena_size, size_
     w.se.assign((size_t)(nthreads + 31) / 32 + 1, 1);
     if (g_flags & MSL_TRACE_LINES) co_reset_threadgroup(w, (nthreads + 31) / 32 + 1);
     w.nregions = 0;
+    w.tgr.clear();
     w.subs.clear();
     if (!g_active.load(std::memory_order_relaxed)) return;
     uintptr_t lo = (uintptr_t)arena;
@@ -1663,12 +1749,13 @@ void end_threadgroup() {
     w.atomic_depth = 0;
 }
 
-void tg_region(void* base, size_t size, const char* /*name*/) {
+void tg_region(void* base, size_t size, const char* name) {
     Worker& w = cur();
     if (!w.cells || !size) return;
     uintptr_t a = (uintptr_t)base;
     if (a < w.arena_lo || a + size > w.arena_hi) return;
     w.nregions++;
+    w.tgr.push_back(TgReg{a - w.arena_lo, size, name ? name : ""});
     uint64_t w0 = (a - w.arena_lo) >> 2, w1 = (a - w.arena_lo + size - 1) >> 2;
     for (uint64_t wi = w0; wi <= w1 && wi < w.ncells; wi++) w.agen[wi] = w.gen;
 }
@@ -1686,11 +1773,14 @@ void on_threadgroup_barrier(uint32_t flags) {
     if (g_flags & MSL_TRACE_LINES) co_fold_all(w);
     if (flags & rt::MEM_THREADGROUP) w.tg_epoch++;
     if (flags & rt::MEM_DEVICE) {
-        w.dev_epoch++;
-        if (!w.hb_P.empty()) {  // knowledge any thread acquired now holds for the whole threadgroup
-            for (auto& kv : w.hb_P) clk_join(w.hb_T, kv.second);
-            w.hb_P.clear();
-        }
+        if (w.dev_epoch < kEpochMax) w.dev_epoch++;
+    }
+    // Knowledge a thread acquired now holds for the whole threadgroup. Any threadgroup barrier carries it,
+    // whichever memory it orders: erisinky's last_tg() acquires in thread 0 and then runs
+    // threadgroup_barrier(mem_threadgroup) before the other threads read the partials.
+    if (!w.hb_P.empty()) {
+        for (auto& kv : w.hb_P) clk_join(w.hb_T, kv.second);
+        w.hb_P.clear();
     }
 }
 
@@ -1712,7 +1802,10 @@ void hb_pre(const void* addr, uint32_t op, uint32_t order) {
     if (!hb_enabled(w)) return;
     const uint32_t t = std::min<uint32_t>(w.tid, 0xFFF);
     if (op == 3) {  // device-scope device fence
-        if (ord_release(order)) w.hb_rel[t] = hb_snapshot(w, t);
+        if (ord_release(order)) {
+            w.hb_rel[t] = hb_snapshot(w, t);
+            hb_bump(w, t);
+        }
         if (ord_acquire(order)) {
             auto it = w.hb_seen.find(t);
             if (it != w.hb_seen.end() && !it->second.empty()) {
@@ -1726,6 +1819,7 @@ void hb_pre(const void* addr, uint32_t op, uint32_t order) {
     Clk pub;
     if (ord_release(order)) {
         pub = hb_snapshot(w, t);
+        hb_bump(w, t);
     } else {
         auto it = w.hb_rel.find(t);
         if (it != w.hb_rel.end()) pub = it->second;
@@ -1949,5 +2043,84 @@ void end_dispatch(const std::string& counters_json) {
     g_gen.fetch_add(1);  // threads still holding a worker pointer must not use a pooled one
 }
 
+}  // namespace det
+}  // namespace msl
+
+// ============================================================================
+// Entry points called by the instrumented IR of the checked flavour (metalemu/detir.py). The
+// sanitizer-coverage callbacks above see plain loads and stores only: atomicrmw / cmpxchg,
+// llvm.memcpy / memmove / memset and accesses wider than 16 bytes are reported through these.
+//   __msl_det_access(p, len, mode, base)
+//       mode: 1 write, 2 read, 4 atomic (3|4 is a read-modify-write: races skip it, bounds and
+//       uninitialised reads apply). base: the pointer p derives from (a kernel argument, say), or null;
+//       a p in another bound buffer than base's is out of bounds even when it clears the redzone.
+//   __msl_det_div(dz, ov, op)
+//       an integer division whose divisor was zero (dz) or that overflowed, INT_MIN / -1 (ov); the IR has
+//       already substituted a result so the host never traps. op: 0 sdiv, 1 udiv, 2 srem, 3 urem.
+// ============================================================================
+extern "C" __attribute__((visibility("default"), noinline)) void __msl_det_access(void* p, uint64_t len, uint32_t mode,
+                                                                                void* base) {
+    if (__builtin_expect(!::msl::det::g_active.load(std::memory_order_relaxed), 1)) return;
+    if (len == 0) return;
+    if (len > 0xFFFFFFFFull) len = 0xFFFFFFFFull;
+    const uint64_t pc = (uint64_t)(uintptr_t)__builtin_return_address(0);
+    const uintptr_t a = (uintptr_t)p;
+    const bool wr = (mode & 1) != 0;
+    if (base && (::msl::det::g_flags & MSL_CHECK_BOUNDS) && ::msl::det::base_escape(a, (uintptr_t)base, (unsigned)len, wr, pc))
+        return;
+    uint16_t id = ::msl::det::lookup(a);
+    if (id == 0) return;
+    if (mode & 4) {
+        ::msl::det::Worker& w = ::msl::det::cur();
+        w.atomic_depth++;
+        w.rmw = (mode & 3) == 3;
+        ::msl::det::on_access(id, a, (unsigned)len, wr, pc);
+        w.rmw = false;
+        w.atomic_depth--;
+    } else {
+        ::msl::det::on_access(id, a, (unsigned)len, wr, pc);
+    }
+}
+
+extern "C" __attribute__((visibility("default"), noinline)) void __msl_det_div(uint32_t dz, uint32_t ov, uint32_t op) {
+    if (!(dz | ov)) return;
+    ::msl::det::Worker& w = ::msl::det::cur();
+    ::msl::det::DKey k;
+    k.kind = ::msl::det::K_FAULT;
+    k.pc = (uint64_t)(uintptr_t)__builtin_return_address(0);
+    k.tag = (dz ? 1 : 2) | (uint64_t)op << 8;
+    bool created;
+    ::msl::det::Diag* d = ::msl::det::find_or_add(w, k, &created);
+    if (!d || !created) return;
+    d->sev = 1;
+    const bool rem = op >= 2;
+    d->detail = dz ? (rem ? "\"message\":\"integer remainder by zero in kernel code; Metal does not trap and the result on the GPU is "
+                            "undefined; the emulator continues with x % 0 = x\""
+                          : "\"message\":\"integer division by zero in kernel code; Metal does not trap and the result on the GPU is "
+                            "undefined; the emulator continues with x / 0 = 0\"")
+                   : (rem ? "\"message\":\"integer remainder overflow (INT_MIN % -1) in kernel code; Metal does not trap and the result on the "
+                            "GPU is undefined; the emulator continues with 0\""
+                          : "\"message\":\"integer division overflow (INT_MIN / -1) in kernel code; Metal does not trap and the result on the "
+                            "GPU is undefined; the emulator continues with INT_MIN\"");
+    d->pc_exact = false;
+    ::msl::det::fill_thread(w, *d);
+}
+
+namespace msl {
+namespace det {
+// A fault the scheduler caught (SIGFPE) at an exact instruction address.
+void fault_at(uintptr_t pc, const std::string& detail) {
+    Worker& w = cur();
+    DKey k;
+    k.kind = K_FAULT;
+    k.pc = pc;
+    bool created;
+    Diag* d = find_or_add(w, k, &created);
+    if (!d || !created) return;
+    d->sev = 1;
+    d->pc_exact = true;
+    d->detail = detail;
+    fill_thread(w, *d);
+}
 }  // namespace det
 }  // namespace msl

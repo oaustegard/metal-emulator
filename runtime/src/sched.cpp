@@ -104,11 +104,11 @@ Worker::Worker() {
     allocs.reserve(32);
     stack_bytes = fiber::default_stack_bytes();
 
-    // Threadgroup arena: [guard][redzone][kTgLimit][redzone][guard], zero-filled
+    // Threadgroup arena: [guard][redzone][kTgArena][redzone][guard], zero-filled
     // by the kernel; poisoned per allocation (alloc_tg).
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     size_t rz = (kRedzone + page - 1) / page * page;
-    size_t body = (kTgLimit + page - 1) / page * page;
+    size_t body = (kTgArena + page - 1) / page * page;
     arena_map_size = page + rz + body + rz + page;
     void* m = mmap(nullptr, arena_map_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (m == MAP_FAILED) fatal("cannot map the threadgroup arena");
@@ -541,14 +541,14 @@ void* Worker::alloc_tg(size_t size, size_t align, const char* name, const rt::Si
     (void)is_param;
     if (size == 0) size = 1;
     if (align == 0 || (align & (align - 1)) != 0) align = 16;
-    size_t off = (arena_used + align - 1) / align * align;
+    const size_t loff = (tg_logical + align - 1) / align * align;  // where it would sit without gaps: the limit counts this
     void* p;
-    if (off + size > kTgLimit) {
+    if (loff + size > kTgLimit) {
         char b[256];
         snprintf(b, sizeof b,
                  "\"message\":\"threadgroup memory over the %zu byte limit: %zu bytes requested "
                  "with %zu already in use\",\"requested\":%zu,\"used\":%zu,\"limit\":%zu,\"name\":",
-                 kTgLimit, size, arena_used, size, arena_used, kTgLimit);
+                 kTgLimit, size, tg_logical, size, tg_logical, kTgLimit);
         det::report("tg_overflow", det::Severity::error, site, std::string(b) + json_str(name));
         // Keep the run going on storage outside the arena (detectors ignore it).
         void* m = nullptr;
@@ -557,9 +557,13 @@ void* Worker::alloc_tg(size_t size, size_t align, const char* name, const rt::Si
         overflow.push_back(m);
         p = m;
     } else {
+        // A poisoned gap before every array but the first; the arena has room for kTgGapSpace bytes of them.
+        size_t off = (arena_used + (arena_used ? kTgGap : 0) + align - 1) / align * align;
+        if (off + size > kTgArena) off = (arena_used + align - 1) / align * align;
         p = arena + off;
         memset(arena + arena_used, 0xFF, off + size - arena_used);  // poison: a float read is NaN
         arena_used = off + size;
+        tg_logical = loff + size;
         det::tg_region(p, size, name);
     }
     Alloc a;
@@ -607,6 +611,7 @@ void Worker::setup_tg(uint32_t linear) {
         sg.queued = false;
     }
     arena_used = 0;
+    tg_logical = 0;
     allocs.clear();
     for (void* p : overflow) free(p);
     overflow.clear();
@@ -631,7 +636,7 @@ void Worker::abandon_tg() {
 
 void Worker::run_tg(uint32_t linear) {
     setup_tg(linear);
-    det::begin_threadgroup(linear, arena, kTgLimit, kRedzone, nthreads);
+    det::begin_threadgroup(linear, arena, kTgArena, kRedzone, nthreads);
     for (uint32_t i = 0; i <= kMaxTgParams; i++) tg_param_ptr[i] = nullptr;
     for (uint32_t i = 0; i < d->n_tg_params && i <= kMaxTgParams; i++) {
         uint32_t sz = d->tg_param_sizes[i];
@@ -715,6 +720,14 @@ void Worker::land_fault() {
     if (fault_set) {
         char b[320];
         uintptr_t a = (uintptr_t)fault_addr;
+        if (fault_sig == SIGFPE) {
+            // Metal does not trap on integer division; the emulator's host does. Report where, and stop.
+            const char* m = fault_cause == 1 ? "integer division by zero in kernel code (Metal does not trap; the result on the GPU is undefined)"
+                          : fault_cause == 2 ? "integer division overflow (INT_MIN / -1) in kernel code (Metal does not trap; the result on the GPU is undefined)"
+                                             : "integer division fault in kernel code: a division by zero or INT_MIN / -1 (Metal does not trap)";
+            det::fault_at(a, std::string("\"message\":") + json_str(m) + ",\"signal\":" + std::to_string(fault_sig));
+            fault_set = false;
+        } else
         if (fault_stack) {
             snprintf(b, sizeof b,
                      "\"message\":\"stack overflow in a thread's fiber (%zu KiB stacks; raise "
@@ -730,8 +743,10 @@ void Worker::land_fault() {
                      "\"message\":\"memory fault in kernel code\",\"address\":\"0x%llx\",\"signal\":%d",
                      (unsigned long long)a, fault_sig);
         }
-        rt::Site s{d->kernel->file ? d->kernel->file : "", d->kernel->line, 0};
-        det::report("fault", det::Severity::error, s, b);
+        if (fault_set) {
+            rt::Site s{d->kernel->file ? d->kernel->file : "", d->kernel->line, 0};
+            det::report("fault", det::Severity::error, s, b);
+        }
         fault_set = false;
     }
     abandon_tg();
@@ -770,11 +785,70 @@ void Worker::work(DispatchState& dd) {
 // chain: it records the diagnostic and jumps to the recovery point.
 // ---------------------------------------------------------------------------
 namespace {
-struct sigaction g_prev[2];
-bool g_det_chain[2] = {false, false};
-bool g_mine_installed[2] = {false, false};
+constexpr int kNumFaultSigs = 3;
+const int kFaultSigs[kNumFaultSigs] = {SIGSEGV, SIGBUS, SIGFPE};
+struct sigaction g_prev[kNumFaultSigs];
+bool g_det_chain[kNumFaultSigs] = {false, false, false};
+bool g_mine_installed[kNumFaultSigs] = {false, false, false};
 
-int sig_index(int sig) { return sig == SIGSEGV ? 0 : 1; }
+int sig_index(int sig) { return sig == SIGSEGV ? 0 : (sig == SIGBUS ? 1 : 2); }
+
+// Why did an x86 integer divide trap? 1: the divisor was zero, 2: the quotient overflowed
+// (INT_MIN / -1), 0: unknown (a memory divisor, another architecture). Decodes [prefixes] [REX] F6|F7 /6|/7.
+int fpe_cause(void* uc) {
+#if defined(__x86_64__)
+    ucontext_t* u = (ucontext_t*)uc;
+    const uint8_t* ip = (const uint8_t*)u->uc_mcontext.gregs[REG_RIP];
+    size_t i = 0;
+    bool opsz16 = false;
+    while (i < 4 && (ip[i] == 0x66 || ip[i] == 0x2E || ip[i] == 0x3E || ip[i] == 0xF2 || ip[i] == 0xF3)) {
+        if (ip[i] == 0x66) opsz16 = true;
+        i++;
+    }
+    int rex = 0;
+    if ((ip[i] & 0xF0) == 0x40) rex = ip[i++];
+    const uint8_t op = ip[i++];
+    if (op != 0xF6 && op != 0xF7) return 0;
+    const uint8_t modrm = ip[i++];
+    const int reg = (modrm >> 3) & 7;
+    if (reg != 6 && reg != 7) return 0;
+    static const int map[16] = {REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI,
+                                REG_R8,  REG_R9,  REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15};
+    auto gr = [&](int n) { return (uint64_t)u->uc_mcontext.gregs[map[n]]; };
+    const unsigned bits = op == 0xF6 ? 8 : ((rex & 8) ? 64 : (opsz16 ? 16 : 32));
+    const int mod = modrm >> 6;
+    uint64_t v = 0;
+    if (mod == 3) {
+        v = gr((modrm & 7) | ((rex & 1) << 3));
+    } else {  // a memory divisor: rebuild the effective address (the operand was already read, so it is mapped)
+        int64_t addr = 0;
+        bool riprel = false, has_base = true;
+        int base = (modrm & 7) | ((rex & 1) << 3), index = -1, scale = 1;
+        if ((modrm & 7) == 4) {
+            const uint8_t sib = ip[i++];
+            scale = 1 << (sib >> 6);
+            const int idx = ((sib >> 3) & 7) | ((rex & 2) << 2);
+            if (idx != 4) index = idx;
+            base = (sib & 7) | ((rex & 1) << 3);
+            if ((sib & 7) == 5 && mod == 0) has_base = false;
+        } else if ((modrm & 7) == 5 && mod == 0) {
+            riprel = true;
+            has_base = false;
+        }
+        int64_t disp = 0;
+        if (mod == 1) { disp = (int8_t)ip[i]; i += 1; }
+        else if (mod == 2 || !has_base) { int32_t d32; memcpy(&d32, ip + i, 4); disp = d32; i += 4; }
+        if (riprel) addr = (int64_t)(uintptr_t)(ip + i) + disp;
+        else addr = (has_base ? (int64_t)gr(base) : 0) + (index >= 0 ? (int64_t)gr(index) * scale : 0) + disp;
+        memcpy(&v, (const void*)(uintptr_t)addr, bits / 8);
+    }
+    if (bits < 64) v &= (1ull << bits) - 1;
+    return v == 0 ? 1 : 2;
+#else
+    (void)uc;
+    return 0;
+#endif
+}
 
 void on_fault(int sig, siginfo_t* si, void* uc) {
     int i = sig_index(sig);
@@ -783,6 +857,7 @@ void on_fault(int sig, siginfo_t* si, void* uc) {
         Thread* t = w->cur;
         bool stack = t && t->fiber && fiber::in_guard(t->fiber, si->si_addr);
         if (stack || !g_det_chain[i]) {
+            if (sig == SIGFPE) w->fault_cause = fpe_cause(uc);
             w->fault_addr = si->si_addr;
             w->fault_sig = sig;
             w->fault_stack = stack;
@@ -813,20 +888,18 @@ bool handler_is_mine(const struct sigaction& sa) {
 }
 }  // namespace
 
-static struct sigaction g_before[2];
+static struct sigaction g_before[kNumFaultSigs];
 
 void fault_handlers_before() {
-    static const int sigs[2] = {SIGSEGV, SIGBUS};
-    for (int k = 0; k < 2; k++) sigaction(sigs[k], nullptr, &g_before[k]);
+    for (int k = 0; k < kNumFaultSigs; k++) sigaction(kFaultSigs[k], nullptr, &g_before[k]);
 }
 
 void fault_handlers_after(uint32_t flags) {
-    static const int sigs[2] = {SIGSEGV, SIGBUS};
-    for (int k = 0; k < 2; k++) {
-        int sig = sigs[k];
+    for (int k = 0; k < kNumFaultSigs; k++) {
+        int sig = kFaultSigs[k];
         struct sigaction cur;
         sigaction(sig, nullptr, &cur);
-        if (flags & MSL_CHECK_BOUNDS) {
+        if ((flags & MSL_CHECK_BOUNDS) && sig != SIGFPE) {
             det::install_fault_handler();  // idempotent
             sigaction(sig, nullptr, &cur);
         }

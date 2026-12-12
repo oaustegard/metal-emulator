@@ -1,0 +1,45 @@
+{
+ "format": "metal-job/1",
+ "name": "probe_int_div_edge",
+ "description": "x/0, x%0, INT_MIN/-1, INT_MIN%-1 (signed) and ux/0, ux%0 (unsigned). Output six int32. The emulator substitutes 0, x, INT_MIN, 0, 0, ux.",
+ "source": "int_div_probe.metal",
+ "language": "3.2",
+ "kernel": "int_div_probe",
+ "dispatch": {
+  "mode": "threads",
+  "grid": [
+   1,
+   1,
+   1
+  ],
+  "threadgroup": [
+   1,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "fill": "zeros",
+   "bytes": 24
+  },
+  "1": {
+   "hex": "f9ffffff0000000000000080ffffffff"
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 0,
+   "dtype": "i32",
+   "exact": true
+  }
+ ],
+ "meta": {
+  "mac_decides": "Integer division by zero and INT_MIN/-1 are undefined in MSL; the emulator's substituted results are the ARM64 ones.",
+  "emulator_expected": {
+   "o0": "0x0010",
+   "o1": "0x0000",
+   "o2": "0x0010"
+  }
+ }
+}

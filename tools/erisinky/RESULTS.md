@@ -53,14 +53,14 @@ emulator output against Mac: `compare.py out/emulator <mac results dir>`.
 | mv_q6k | k_mv | 8x1x1 TGs x 128 | 3.02e-05 | 4.4e-06 | none | correct, clean | 11.6 / 11.6 | 0.3 / 0.2 |
 | mv_q8_0_half | k_mv | 8x1x1 TGs x 128 | 4.85e-02 | 4.4e-04 | none | correct, clean | 9.6 / 9.2 | 0.2 / 0.2 |
 | mv_bf16_postconv | k_mv | 8x1x1 TGs x 128 | 8.65e-07 | 8.0e-06 | none | correct, clean | 11.8 / 11.4 | 0.4 / 0.2 |
-| mv_q4k_router_topk | k_mv | 16x1x1 TGs x 128 | 5.26e-05 | 4.0e-06 | race/cross-threadgroup/RAW device L432 x29 | correct; emulator false positive (last-threadgroup-done idiom), xfail test_last_tg_multithread_reports_no_race | 45.9 / 40.5 | 2.0 / 0.5 |
+| mv_q4k_router_topk | k_mv | 16x1x1 TGs x 128 | 5.26e-05 | 4.0e-06 | none | correct; clean since the barrier-edge happens-before fix (last_tg idiom; test_last_tg_multithread_reports_no_race) | 45.9 / 40.5 | 2.0 / 0.5 |
 | topk_plain | k_topk | 1x1x1 TGs x 32 | 1.91e-08 | 8.1e-08 | none | correct, clean | 0.3 / 0.2 | 0.2 / 0.1 |
 | topk_trunc | k_topk | 1x1x1 TGs x 32 | 1.39e-08 | 5.4e-08 | none | correct, clean | 0.2 / 0.1 | 0.1 / 0.1 |
 | norm | k_norm | 3x2x1 TGs x 256 | 3.57e-06 | 2.9e-07 | none | correct, clean | 7.6 / 7.3 | 0.1 / 0.1 |
 | ctrl_down | k_ctrl_down | 32x2x1 TGs x 128 | 8.36e-07 | 8.1e-06 | none | correct, clean | 68.7 / 64.2 | 1.9 / 1.9 |
-| ctrl_apply | k_ctrl_apply | 72x2x1 TGs x 256 | 6.61e-07 | 2.8e-06 | race/cross-threadgroup/RAW device L514 x2263; race/cross-threadgroup/RAW device L517 x18105; race/cross-threadgroup/WAW device L514 x2263 | correct; emulator false positive (last-threadgroup-done idiom), xfail test_last_tg_multithread_reports_no_race | 83.0 / 82.2 | 9.3 / 7.8 |
+| ctrl_apply | k_ctrl_apply | 72x2x1 TGs x 256 | 6.61e-07 | 2.8e-06 | none | correct; clean since the barrier-edge happens-before fix (last_tg idiom; test_last_tg_multithread_reports_no_race) | 83.0 / 82.2 | 9.3 / 7.8 |
 | mix | k_mix | 2x1x1 TGs x 768 | 1.03e-06 | 2.0e-05 | none | correct, clean | 17.5 / 8.2 | 11.8 / 2.4 |
-| attn | k_attn | 2x8x1 TGs x 128 | 3.19e-06 | 1.3e-05 | race/cross-threadgroup/RAW device L789 x3048; race/cross-threadgroup/RAW device L788 x9144 | correct; emulator false positive (last-threadgroup-done idiom), xfail test_last_tg_multithread_reports_no_race | 55.6 / 56.5 | 3.3 / 2.3 |
+| attn | k_attn | 2x8x1 TGs x 128 | 3.19e-06 | 1.3e-05 | none | correct; clean since the barrier-edge happens-before fix (last_tg idiom; test_last_tg_multithread_reports_no_race) | 55.6 / 56.5 | 3.3 / 2.3 |
 | attn_combine | k_attn_combine | 24x1x1 TGs x 128 | 1.45e-07 | 1.5e-06 | none | correct, clean | 3.5 / 3.3 | 0.1 / 0.1 |
 | moe_gu | k_moe_gu | 4x8x1 TGs x 128 | 1.37e-04 | 1.6e-05 | none | correct, clean | 19.4 / 18.4 | 0.6 / 0.5 |
 | moe_down_q8_0 | k_moe_down | 2x1x1 TGs x 64 | 1.26e-05 | 1.4e-06 | none | correct, clean | 4.4 / 4.9 | 0.2 / 0.1 |
@@ -96,7 +96,7 @@ emulator output against Mac: `compare.py out/emulator <mac results dir>`.
 
 * **All 39 cases match their references; no real erisinky bug.** No out-of-bounds access, uninitialised read, threadgroup race or barrier
   divergence beyond the emulator false positives below.
-* **Emulator false positive, still present after WP-H (9db627c): last-threadgroup-done idiom.** `k_mv` (post=1), `k_ctrl_apply` and `k_attn` still
+* **Fixed: last-threadgroup-done idiom** (was a false positive in `k_mv` post=1, `k_ctrl_apply`, `k_attn`). The release now covers only accesses before it in program order, and a thread's acquired knowledge reaches its threadgroup at the next threadgroup barrier of any flags; the three cases report no diagnostics. Old note follows: `k_mv` (post=1), `k_ctrl_apply` and `k_attn` still
   report cross-threadgroup races although the values are right. The minimal repro `tests/msl/lasttg_fence.metal` (thread 0 writes and reads)
   is fixed by WP-H, but erisinky's `last_tg()` has every thread write, a `threadgroup_barrier(mem_device)`, then thread 0 fences and bumps
   the counter, then several threads read: `tests/msl/lasttg_fence_mt.metal`, `test_last_tg_multithread_reports_no_race` (xfail strict).

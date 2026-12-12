@@ -62,6 +62,9 @@ enum class Severity { warning, error };
 // (without braces) with kind-specific fields, e.g. "\"sites\":[...]".
 // Deduplicated by (kind, site).
 void report(const char* kind, Severity sev, const rt::Site& site, const std::string& detail);
+// A `fault` diagnostic at an exact instruction address (symbolised to its source line), for a trap the
+// scheduler caught, such as SIGFPE from an integer division.
+void fault_at(uintptr_t pc, const std::string& detail);
 
 }  // namespace det
 }  // namespace msl

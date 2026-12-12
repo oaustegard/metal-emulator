@@ -3,6 +3,7 @@
  "description": "Probes whose answer the Mac decides (half semantics); see validation/README.md.",
  "jobs": [
   "probe_half_fma.json",
-  "probe_half4_times_float.json"
+  "probe_half4_times_float.json",
+  "probe_int_div_edge.json"
  ]
 }

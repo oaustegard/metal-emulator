@@ -70,8 +70,9 @@ def test_chain_with_a_relaxed_middle_link_races(hb):
 
 
 def test_barrier_orders_other_threads_of_the_acquiring_threadgroup():
-    """Thread 0 acquires, a threadgroup_barrier(mem_device) hands the knowledge to thread 1, which then
-    reads the producer's data; without the barrier thread 1 is unordered."""
+    """Thread 0 acquires, a threadgroup_barrier hands the knowledge to thread 1, which then reads the
+    producer's data; without a barrier thread 1 is unordered. Any threadgroup barrier carries it, not only
+    mem_device ones (erisinky's last_tg() uses mem_threadgroup after the acquire)."""
     src = """
     #include <metal_stdlib>
     using namespace metal;
@@ -91,7 +92,8 @@ def test_barrier_orders_other_threads_of_the_acquiring_threadgroup():
             seen = atomic_load_explicit(flag, memory_order_relaxed);
             atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
         }
-        threadgroup_barrier(bar != 0u ? (mem_flags::mem_device | mem_flags::mem_threadgroup) : mem_flags::mem_threadgroup);
+        if (bar == 1u) threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+        else if (bar == 2u) threadgroup_barrier(mem_flags::mem_threadgroup);
         if (tid == 1 && seen != 0u) sink[0] = data[0];
     }
     """
@@ -103,7 +105,9 @@ def test_barrier_orders_other_threads_of_the_acquiring_threadgroup():
                             buffers={0: d, 1: f, 2: np.uint32(bar), 3: s})
 
     assert not run(1).of_kind("race")
-    assert run(0).of_kind("race")
+    # erisinky's last_tg(): thread 0 acquires, then threadgroup_barrier(mem_threadgroup), then others read
+    assert not run(2).of_kind("race")
+    assert run(0).of_kind("race")    # no barrier at all: unordered
 
 
 def test_last_tg_idiom_with_many_threadgroups_and_workers():

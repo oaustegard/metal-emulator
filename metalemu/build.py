@@ -310,21 +310,38 @@ OPS_IR_FLAGS = ["-mllvm", "-unroll-runtime=false", "-mllvm", "-unroll-allow-part
                 "-fno-vectorize", "-fno-slp-vectorize"]
 
 
-def _compile_ops(clang: str, flags: Sequence[str], cpp: Path, obj: Path, tmp: Path):
+def _detir_id() -> str:
+    """Identity of the detector IR pass, so editing it rebuilds the modules that went through it."""
+    return hashlib.sha256((Path(__file__).parent / "detir.py").read_bytes()).hexdigest()[:16]
+
+
+def _compile_ir(clang: str, flags: Sequence[str], cpp: Path, obj: Path, tmp: Path, *, ops: bool, det: bool):
     """C++ -> optimised IR -> instrumented IR -> object. Returns the CompletedProcess of the failing
-    step, or of the last one. Writes ``ops.json`` (static counts per counter) into ``tmp``."""
-    from . import opcount
+    step, or of the last one. ``ops``: the operation-count pass, which writes ``ops.json`` (static counts
+    per counter) into ``tmp``. ``det``: the detector pass (metalemu/detir.py: atomics, memcpy, integer
+    division, buffer attribution), applied last so the counters do not count its guards."""
     ll = tmp / "module.ll"
-    r = subprocess.run([clang, *flags, *OPS_IR_FLAGS, "-S", "-emit-llvm", str(cpp), "-o", str(ll)], capture_output=True, text=True)
+    first = [*flags, *OPS_IR_FLAGS] if ops else list(flags)
+    r = subprocess.run([clang, *first, "-S", "-emit-llvm", str(cpp), "-o", str(ll)], capture_output=True, text=True)
     if r.returncode != 0:
         return r
-    inst = opcount.instrument(ll.read_text())
-    ill = tmp / "module.ops.ll"
-    ill.write_text(inst.ll)
-    (tmp / "ops.json").write_text(json.dumps({"version": 1, "classes": list(opcount.CLASSES), "table": inst.table,
-                                              "functions": inst.functions, "blocks": inst.blocks}))
+    text = ll.read_text()
+    if ops:
+        from . import opcount
+        inst = opcount.instrument(text)
+        text = inst.ll
+        (tmp / "ops.json").write_text(json.dumps({"version": 1, "classes": list(opcount.CLASSES), "table": inst.table,
+                                                  "functions": inst.functions, "blocks": inst.blocks}))
+    if det:
+        from . import detir
+        text = detir.instrument(text).ll
+    ill = tmp / "module.inst.ll"
+    ill.write_text(text)
     # sanitizer-coverage calls are already in the IR; passing the flag again would instrument twice
     f2 = [f for f in flags if not f.startswith("-fsanitize")] + ["-Wno-unused-command-line-argument"]
+    if det and not ops and os.environ.get("METALEMU_DET_REOPT") != "1":
+        # The IR is already optimised; only the inserted calls are new. Code generation alone.
+        f2 += ["-Xclang", "-disable-llvm-passes"]
     return subprocess.run([clang, *f2, "-c", str(ill), "-o", str(obj)], capture_output=True, text=True)
 
 
@@ -349,7 +366,8 @@ def compile(source, flavour: str = "checked", defines: Optional[Mapping] = None,
     lib = _runtime_lib(runtime_lib)
 
     h = hashlib.sha256()
-    for part in (rw.cpp, "\0".join(flags) + ("\0ops2 " + " ".join(OPS_IR_FLAGS) if ops else ""), _compiler_id(clang), lib or "unlinked",
+    for part in (rw.cpp, "\0".join(flags) + ("\0ops2 " + " ".join(OPS_IR_FLAGS) if ops else "") +
+                                  ("\0detir " + _detir_id() + os.environ.get("METALEMU_DET_REOPT", "") if flavour == "checked" else ""), _compiler_id(clang), lib or "unlinked",
                  _tree_hash(runtime_include_dir()), *(_tree_hash(d) for d in include_dirs)):
         h.update(part.encode("utf-8"))
         h.update(b"\x01")
@@ -371,8 +389,8 @@ def compile(source, flavour: str = "checked", defines: Optional[Mapping] = None,
         obj = tmp / "module.o"
         out = tmp / "module.so"
         cpp.write_text(rw.cpp, encoding="utf-8")
-        if ops:
-            r = _compile_ops(clang, flags, cpp, obj, tmp)
+        if ops or flavour == "checked":
+            r = _compile_ir(clang, flags, cpp, obj, tmp, ops=ops, det=flavour == "checked")
         else:
             r = subprocess.run([clang, *flags, "-c", str(cpp), "-o", str(obj)], capture_output=True, text=True)
         diags = _parse_diagnostics(r.stderr)

@@ -28,6 +28,12 @@ constexpr uint32_t kQuadWidth = 4;
 constexpr uint32_t kMaxTgThreads = 1024;
 constexpr uint32_t kMaxSimdgroups = kMaxTgThreads / kSimdWidth;
 constexpr size_t kTgLimit = 32768;  // bytes of threadgroup memory per threadgroup
+// Threadgroup arrays are laid out with a poisoned gap between neighbours, so an overflow of one is an
+// out-of-bounds access (named after the array) and not a silent write into the next. The gaps are not
+// the user's bytes: kTgLimit counts only the arrays. The arena has room for kTgGapSpace bytes of them.
+constexpr size_t kTgGap = 64;
+constexpr size_t kTgGapSpace = 64 * 1024;
+constexpr size_t kTgArena = kTgLimit + kTgGapSpace;
 constexpr size_t kRedzone = 4096;
 constexpr uint32_t kMaxTgParams = 31;  // [[threadgroup(i)]] indices
 
@@ -141,7 +147,7 @@ struct Worker {
     size_t stack_bytes = 0;
     char* arena_map = nullptr;
     size_t arena_map_size = 0;
-    char* arena = nullptr;  // kTgLimit usable bytes with a redzone and a guard page each side
+    char* arena = nullptr;  // kTgArena usable bytes with a redzone and a guard page each side
     bool thread_prepared = false;
 
     // ---- per dispatch ------------------------------------------------------
@@ -175,13 +181,15 @@ struct Worker {
     uint32_t wd_global = 0;
     uint64_t wd_streak = 0;
     // threadgroup memory
-    size_t arena_used = 0;
+    size_t arena_used = 0;   // physical end of the last allocation (gaps included)
+    size_t tg_logical = 0;   // the user's bytes, alignment included, gaps excluded: what kTgLimit bounds
     std::vector<Alloc> allocs;
     std::vector<void*> overflow;
     void* tg_param_ptr[kMaxTgParams + 1] = {};
     // fault information written by the signal handler
     const void* fault_addr = nullptr;
     int fault_sig = 0;
+    int fault_cause = 0;  // SIGFPE: 1 division by zero, 2 overflow, 0 unknown
     bool fault_stack = false;
     bool fault_set = false;
     // scratch for group collectives
