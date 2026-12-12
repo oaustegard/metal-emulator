@@ -1,0 +1,52 @@
+{
+ "format": "metal-job/1",
+ "name": "probe_half4_times_float",
+ "description": "Result type and precision of half4 * float: sizeof, float value of lane x, raw bytes. Output u32[0] = sizeof(result) (16 = float4, 8 = half4), u32[1] = float bits of lane x, u32[4..7] = raw bytes.",
+ "source": "half_probes.metal",
+ "language": "3.2",
+ "kernel": "half4_times_float_probe",
+ "dispatch": {
+  "mode": "threads",
+  "grid": [
+   1,
+   1,
+   1
+  ],
+  "threadgroup": [
+   1,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "hex": "662e662e662e662e"
+  },
+  "1": {
+   "inline": [
+    [
+     "f32",
+     3.0
+    ]
+   ]
+  },
+  "2": {
+   "fill": "zeros",
+   "bytes": 32
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "u32",
+   "exact": true
+  }
+ ],
+ "meta": {
+  "mac_decides": "half4 * float: is the result float4 (sizeof 16, lane 0x3E999000 = 0.2999267578125) as in the emulator, or half4 (sizeof 8, lane rounded to half)? The result type and the precision of the product both show in the output words.",
+  "emulator_expected": {
+   "u32[0]": 16,
+   "u32[1]": "0x3E999000"
+  }
+ }
+}

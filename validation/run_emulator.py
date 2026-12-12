@@ -25,16 +25,17 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 import gen_jobs as gj  # noqa: E402
 
+OPS = False        # --ops: build with the operation-count pass; report.counters then has "ops" (one worker per dispatch)
 CHECKS = "lines"   # MSL_TRACE_LINES: per-buffer distinct 128-byte lines in report.counters (the timing model input)
 
 
 def _api():
     """(compile, Buffer): the public API of docs/DESIGN.md when metalemu exposes it, else build + host."""
     import metalemu as me
-    if hasattr(me, "compile") and hasattr(me, "Buffer"):
+    if hasattr(me, "compile") and hasattr(me, "Buffer") and not OPS:
         return me.compile, me.Buffer
     from metalemu import build, host
-    return (lambda src, flavour, defines: host.Library(build.compile(src, flavour=flavour, defines=defines).path)), host.Buffer
+    return (lambda src, flavour, defines: host.Library(build.compile(src, flavour=flavour, defines=defines, ops=OPS).path)), host.Buffer
 
 
 _LIBRARIES: dict = {}     # (source, defines, flavour) -> library or the compile error: one module per distinct source
@@ -97,7 +98,10 @@ def main(argv=None) -> int:
     ap.add_argument("--flavour", default="checked", choices=("checked", "fast"))
     ap.add_argument("--only")
     ap.add_argument("--workers", type=int)
+    ap.add_argument("--ops", action="store_true", help="count dynamic operations (counters.ops); slower, one worker thread")
     args = ap.parse_args(argv)
+    global OPS
+    OPS = args.ops
     try:
         jobs = [j for p in args.paths for j in gj.collect_jobs(Path(p))]
     except gj.JobError as e:

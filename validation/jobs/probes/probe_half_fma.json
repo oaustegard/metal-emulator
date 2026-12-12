@@ -1,0 +1,48 @@
+{
+ "format": "metal-job/1",
+ "name": "probe_half_fma",
+ "description": "Scalar half a*a+c vs half4 av*av+cv vs fma(a,a,c), a=1+2^-10 (0x3C01), c=-(1+2^-9) (0xBC02). Output: three half bit patterns.",
+ "source": "half_probes.metal",
+ "language": "3.2",
+ "kernel": "half_fma_probe",
+ "dispatch": {
+  "mode": "threads",
+  "grid": [
+   1,
+   1,
+   1
+  ],
+  "threadgroup": [
+   1,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "hex": "013c013c013c013c"
+  },
+  "1": {
+   "hex": "02bc02bc02bc02bc"
+  },
+  "2": {
+   "fill": "zeros",
+   "bytes": 8
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "u16",
+   "exact": true
+  }
+ ],
+ "meta": {
+  "mac_decides": "Does Metal fuse the scalar half a*a+c (emulator: yes, 0x0010 = 2^-20 as o[0]), and does it fuse the half4 av*av+cv (emulator: no, o[1] = 0)? fma gives o[2] = 0x0010 in both. The emulator's scalar and vector half semantics differ; this job shows which one Metal has.",
+  "emulator_expected": {
+   "o0": "0x0010",
+   "o1": "0x0000",
+   "o2": "0x0010"
+  }
+ }
+}

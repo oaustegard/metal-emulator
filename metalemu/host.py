@@ -509,6 +509,17 @@ def default_threadgroup(grid: Tuple[int, int, int]) -> Tuple[int, int, int]:
 _loaded: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
 
+def _attach_ops(report, ops) -> None:
+    """counters.ops: dynamic operation totals (and per-thread averages under "per_thread")
+    of the instrumented module; see metalemu/opcount.py and DESIGN.md "Operation counts"."""
+    from . import opcount
+    tot = opcount.totals(ops[0], list(ops[1]))
+    threads = report.counters.get("threads")
+    out: Dict[str, Any] = dict(tot)
+    out["per_thread"] = {k: v / threads for k, v in tot.items()} if threads else None
+    report.counters["ops"] = out
+
+
 class Library:
     """A compiled module (.so) and the kernels it registered."""
 
@@ -517,6 +528,12 @@ class Library:
         self.path = str(Path(module_path).resolve())
         self.default_checks = default_checks
         self._cdll = ctypes.CDLL(self.path)
+        self._ops = None   # (table, counter array) of a module built with ops=True
+        ops_json = Path(self.path).with_name("ops.json")
+        if ops_json.exists():
+            doc = json.loads(ops_json.read_text())
+            n = max(len(doc["table"]), 1)
+            self._ops = (doc["table"], (ctypes.c_uint64 * n).in_dll(self._cdll, "__msl_ops_cnt"))
         # The runtime keys its registry by (module, kernel), so builds of one source coexist.
         self.kernels: Dict[str, Dict[str, Any]] = _kernel_table(self.path)
         self._rt = rt
@@ -617,6 +634,9 @@ class Library:
             desc.tg_param_sizes = tg_sizes
             desc.workers = int(workers) if workers else 0
             desc.flags = flags
+            if self._ops is not None:   # the counters are plain globals: one worker
+                desc.workers = 1
+                ctypes.memset(self._ops[1], 0, ctypes.sizeof(self._ops[1]))
 
             rc = self._rt.msl_dispatch_in(self.path.encode(), name.encode(), ctypes.byref(desc))
             if rc != 0:
@@ -630,6 +650,8 @@ class Library:
                     msg = f"unknown kernel '{name}' (known: {', '.join(sorted(self.kernels)) or 'none'})"
                 raise DispatchError(f"dispatch of '{name}' failed: {msg}", rc, report)
             report = _parse_report(self._rt.msl_last_report_json(), name)
+            if self._ops is not None:
+                _attach_ops(report, self._ops)
             for arr, b in writeback:
                 arr[...] = b.numpy(arr.dtype).reshape(arr.shape)
         finally:

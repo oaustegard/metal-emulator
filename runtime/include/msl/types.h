@@ -2,7 +2,7 @@
 // metal::array of the Metal Shading Language standard library.
 //
 // Everything a kernel sees lives in namespace metal. Internals live in
-// metal::detail and are not part of the contract.
+// msl::detail and are not part of the contract.
 //
 // Build with: clang++ -std=c++20 -Xclang -ffloat16-excess-precision=standard (metalemu/build.py has the full flag set)
 // (half arithmetic then rounds to half after every operation, as the GPU's half
@@ -154,7 +154,10 @@ using std::remove_const_t; using std::remove_reference; using std::remove_refere
 using std::integral_constant; using std::true_type; using std::false_type; using std::make_unsigned_t;
 using std::make_signed_t; using std::is_trivially_copyable;
 
+}  // namespace metal
+namespace msl {
 namespace detail {
+using namespace ::metal;
 
 template <bool C, class T = void> using enable_if_t = typename std::enable_if<C, T>::type;
 using std::is_same;
@@ -201,13 +204,18 @@ template <class T> using uint_like = typename int_bytes<sizeof(T)>::u;
 template <class T> using int_like = typename int_bytes<sizeof(T)>::s;
 
 }  // namespace detail
+}  // namespace msl
+namespace metal {
 
 // ---- numeric_limits -------------------------------------------------------------
 template <class T> struct numeric_limits {
     static constexpr bool is_specialized = false;
 };
 
+}  // namespace metal
+namespace msl {
 namespace detail {
+using namespace ::metal;
 template <class T, T Min, T Max> struct int_limits {
     static constexpr bool is_specialized = true;
     static constexpr bool is_signed = (Min != 0);
@@ -231,23 +239,25 @@ template <class T, T Min, T Max> struct int_limits {
     static constexpr T denorm_min() { return 0; }
 };
 }  // namespace detail
+}  // namespace msl
+namespace metal {
 
-template <> struct numeric_limits<bool> : detail::int_limits<bool, false, true> {
+template <> struct numeric_limits<bool> : ::msl::detail::int_limits<bool, false, true> {
     static constexpr bool is_signed = false;
     static constexpr int digits = 1;
     static constexpr int digits10 = 0;
 };
-template <> struct numeric_limits<char> : detail::int_limits<char, (char)-128, (char)127> {};
-template <> struct numeric_limits<signed char> : detail::int_limits<signed char, -128, 127> {};
-template <> struct numeric_limits<unsigned char> : detail::int_limits<unsigned char, 0, 255> {};
-template <> struct numeric_limits<short> : detail::int_limits<short, -32768, 32767> {};
-template <> struct numeric_limits<unsigned short> : detail::int_limits<unsigned short, 0, 65535> {};
-template <> struct numeric_limits<int> : detail::int_limits<int, (-2147483647 - 1), 2147483647> {};
-template <> struct numeric_limits<unsigned int> : detail::int_limits<unsigned int, 0u, 4294967295u> {};
+template <> struct numeric_limits<char> : ::msl::detail::int_limits<char, (char)-128, (char)127> {};
+template <> struct numeric_limits<signed char> : ::msl::detail::int_limits<signed char, -128, 127> {};
+template <> struct numeric_limits<unsigned char> : ::msl::detail::int_limits<unsigned char, 0, 255> {};
+template <> struct numeric_limits<short> : ::msl::detail::int_limits<short, -32768, 32767> {};
+template <> struct numeric_limits<unsigned short> : ::msl::detail::int_limits<unsigned short, 0, 65535> {};
+template <> struct numeric_limits<int> : ::msl::detail::int_limits<int, (-2147483647 - 1), 2147483647> {};
+template <> struct numeric_limits<unsigned int> : ::msl::detail::int_limits<unsigned int, 0u, 4294967295u> {};
 template <> struct numeric_limits<long>
-    : detail::int_limits<long, (-9223372036854775807L - 1), 9223372036854775807L> {};
+    : ::msl::detail::int_limits<long, (-9223372036854775807L - 1), 9223372036854775807L> {};
 template <> struct numeric_limits<unsigned long>
-    : detail::int_limits<unsigned long, 0ul, 18446744073709551615ul> {};
+    : ::msl::detail::int_limits<unsigned long, 0ul, 18446744073709551615ul> {};
 
 template <> struct numeric_limits<float> {
     static constexpr bool is_specialized = true;

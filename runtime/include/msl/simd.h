@@ -16,9 +16,10 @@
 //   * a shuffle or broadcast that reads a lane outside the active set, or a lane
 //     that does not exist in a short last SIMD-group: the result is 0 and a
 //     `collective_divergence` warning is recorded at the call site;
-//   * shuffle_up/down past either end of the group: the lane keeps its own value
-//     (what Apple hardware and CUDA's __shfl_up/down do). No diagnostic.
-//   * a lane index >= the group width in simd_shuffle wraps modulo the width.
+//   * a computed source lane outside the group (simd_shuffle index >= width,
+//     shuffle_up/down past either end, shuffle_xor leaving the group): the result
+//     is 0 and a `collective_divergence` warning is recorded once per site, in
+//     full and partial SIMD-groups alike. Rotate variants wrap by definition.
 //
 // Every function takes its call site through a trailing default argument
 // (`::msl::rt::Site site = MSL_SITE()`), evaluated at the caller, and is
@@ -79,7 +80,10 @@ private:
     vote_t active_;
 };
 
+}  // namespace metal
+namespace msl {
 namespace simd_detail {
+using namespace ::metal;
 
 template <class T>
 struct is_lane_fp
@@ -183,14 +187,14 @@ struct ShufIn {
     uint32_t arg;
 };
 
-// Source lane (within the group) for lane `ql`; -1 means "the lane's own value".
+// Source lane (within the group) for lane `ql`; -2 means out of range (result 0 + warning).
 template <uint32_t G, ShMode M>
 constexpr int source_lane(uint32_t ql, uint32_t arg) {
     switch (M) {
-        case ShMode::index: return (int)(arg % G);
-        case ShMode::xor_: return (int)(ql ^ (arg % G));
-        case ShMode::up: return arg > ql ? -1 : (int)(ql - arg);
-        case ShMode::down: return ql + arg >= G ? -1 : (int)(ql + arg);
+        case ShMode::index: return arg >= G ? -2 : (int)arg;
+        case ShMode::xor_: return (ql ^ arg) >= G ? -2 : (int)(ql ^ arg);
+        case ShMode::up: return arg > ql ? -2 : (int)(ql - arg);
+        case ShMode::down: return ql + arg >= G ? -2 : (int)(ql + arg);
         case ShMode::rot_up: return (int)((ql + G - arg % G) % G);
         case ShMode::rot_down: return (int)((ql + arg) % G);
     }
@@ -206,12 +210,8 @@ struct Shuffle {
             const ShufIn<T>& me = load<ShufIn<T>>(in[l]);
             uint32_t base = l / G * G;
             int sq = source_lane<G, M>(l - base, me.arg);
-            if (sq < 0) {
-                store<T>(out[l], me.data);
-                continue;
-            }
             uint32_t s = base + (uint32_t)sq;
-            if (s < width && (mask >> s & 1)) {
+            if (sq >= 0 && s < width && (mask >> s & 1)) {
                 store<T>(out[l], load<ShufIn<T>>(in[s]).data);
             } else {
                 __builtin_memset(out[l], 0, sizeof(T));
@@ -399,12 +399,14 @@ MSLRT_INLINE bool is_first_call(const ::msl::rt::Site& site) {
 }
 
 }  // namespace simd_detail
+}  // namespace msl
+namespace metal {
 
 // ---- the public API, once per group size ---------------------------------------
 #define MSLRT_REDUCTION(P, G, NAME, OP)                                                           \
     template <typename T>                                                                          \
     MSLRT_INLINE T P##_##NAME(T data, ::msl::rt::Site site = MSL_SITE()) {                         \
-        return simd_detail::collect<T>(site, data, &simd_detail::Reduce<G, T, simd_detail::OP>::run); \
+        return ::msl::simd_detail::collect<T>(site, data, &::msl::simd_detail::Reduce<G, T, ::msl::simd_detail::OP>::run); \
     }
 
 #define MSLRT_GROUP_API(P, G, VOTE)                                                                \
@@ -417,60 +419,60 @@ MSLRT_INLINE bool is_first_call(const ::msl::rt::Site& site) {
     MSLRT_REDUCTION(P, G, xor, OpXor)                                                              \
     template <typename T>                                                                          \
     MSLRT_INLINE T P##_shuffle(T data, uint16_t lane, ::msl::rt::Site site = MSL_SITE()) {         \
-        return simd_detail::shuffle_call<G, T, simd_detail::ShMode::index>(site, data, lane);      \
+        return ::msl::simd_detail::shuffle_call<G, T, ::msl::simd_detail::ShMode::index>(site, data, lane);      \
     }                                                                                              \
     template <typename T>                                                                          \
     MSLRT_INLINE T P##_shuffle_xor(T data, uint16_t mask, ::msl::rt::Site site = MSL_SITE()) {     \
-        return simd_detail::shuffle_call<G, T, simd_detail::ShMode::xor_>(site, data, mask);       \
+        return ::msl::simd_detail::shuffle_call<G, T, ::msl::simd_detail::ShMode::xor_>(site, data, mask);       \
     }                                                                                              \
     template <typename T>                                                                          \
     MSLRT_INLINE T P##_shuffle_up(T data, uint16_t delta, ::msl::rt::Site site = MSL_SITE()) {     \
-        return simd_detail::shuffle_call<G, T, simd_detail::ShMode::up>(site, data, delta);        \
+        return ::msl::simd_detail::shuffle_call<G, T, ::msl::simd_detail::ShMode::up>(site, data, delta);        \
     }                                                                                              \
     template <typename T>                                                                          \
     MSLRT_INLINE T P##_shuffle_down(T data, uint16_t delta, ::msl::rt::Site site = MSL_SITE()) {   \
-        return simd_detail::shuffle_call<G, T, simd_detail::ShMode::down>(site, data, delta);      \
+        return ::msl::simd_detail::shuffle_call<G, T, ::msl::simd_detail::ShMode::down>(site, data, delta);      \
     }                                                                                              \
     template <typename T>                                                                          \
     MSLRT_INLINE T P##_shuffle_rotate_up(T data, uint16_t delta, ::msl::rt::Site site = MSL_SITE()) { \
-        return simd_detail::shuffle_call<G, T, simd_detail::ShMode::rot_up>(site, data, delta);    \
+        return ::msl::simd_detail::shuffle_call<G, T, ::msl::simd_detail::ShMode::rot_up>(site, data, delta);    \
     }                                                                                              \
     template <typename T>                                                                          \
     MSLRT_INLINE T P##_shuffle_rotate_down(T data, uint16_t delta, ::msl::rt::Site site = MSL_SITE()) { \
-        return simd_detail::shuffle_call<G, T, simd_detail::ShMode::rot_down>(site, data, delta);  \
+        return ::msl::simd_detail::shuffle_call<G, T, ::msl::simd_detail::ShMode::rot_down>(site, data, delta);  \
     }                                                                                              \
     template <typename T>                                                                          \
     MSLRT_INLINE T P##_shuffle_and_fill_up(T data, T filling_data, uint16_t delta, uint16_t modulo = G, \
                                            ::msl::rt::Site site = MSL_SITE()) {                    \
-        return simd_detail::fill_call<G, T, true>(site, data, filling_data, delta, modulo);        \
+        return ::msl::simd_detail::fill_call<G, T, true>(site, data, filling_data, delta, modulo);        \
     }                                                                                              \
     template <typename T>                                                                          \
     MSLRT_INLINE T P##_shuffle_and_fill_down(T data, T filling_data, uint16_t delta, uint16_t modulo = G, \
                                              ::msl::rt::Site site = MSL_SITE()) {                  \
-        return simd_detail::fill_call<G, T, false>(site, data, filling_data, delta, modulo);       \
+        return ::msl::simd_detail::fill_call<G, T, false>(site, data, filling_data, delta, modulo);       \
     }                                                                                              \
     template <typename T>                                                                          \
     MSLRT_INLINE T P##_broadcast(T data, uint16_t lane, ::msl::rt::Site site = MSL_SITE()) {       \
-        return simd_detail::shuffle_call<G, T, simd_detail::ShMode::index>(site, data, lane);      \
+        return ::msl::simd_detail::shuffle_call<G, T, ::msl::simd_detail::ShMode::index>(site, data, lane);      \
     }                                                                                              \
     template <typename T>                                                                          \
     MSLRT_INLINE T P##_broadcast_first(T data, ::msl::rt::Site site = MSL_SITE()) {                \
-        return simd_detail::collect<T>(site, data, &simd_detail::BroadcastFirst<G, T>::run);       \
+        return ::msl::simd_detail::collect<T>(site, data, &::msl::simd_detail::BroadcastFirst<G, T>::run);       \
     }                                                                                              \
     MSLRT_INLINE VOTE P##_ballot(bool expr, ::msl::rt::Site site = MSL_SITE()) {                   \
-        return simd_detail::ballot_call<VOTE, G>(site, expr);                                      \
+        return ::msl::simd_detail::ballot_call<VOTE, G>(site, expr);                                      \
     }                                                                                              \
     MSLRT_INLINE bool P##_all(bool expr, ::msl::rt::Site site = MSL_SITE()) {                      \
-        return simd_detail::allany_call<G, true>(site, expr);                                      \
+        return ::msl::simd_detail::allany_call<G, true>(site, expr);                                      \
     }                                                                                              \
     MSLRT_INLINE bool P##_any(bool expr, ::msl::rt::Site site = MSL_SITE()) {                      \
-        return simd_detail::allany_call<G, false>(site, expr);                                     \
+        return ::msl::simd_detail::allany_call<G, false>(site, expr);                                     \
     }                                                                                              \
     MSLRT_INLINE bool P##_is_first(::msl::rt::Site site = MSL_SITE()) {                            \
-        return simd_detail::is_first_call<G>(site);                                                \
+        return ::msl::simd_detail::is_first_call<G>(site);                                                \
     }                                                                                              \
     MSLRT_INLINE VOTE P##_active_threads_mask(::msl::rt::Site site = MSL_SITE()) {                 \
-        return simd_detail::active_mask_call<VOTE, G>(site);                                       \
+        return ::msl::simd_detail::active_mask_call<VOTE, G>(site);                                       \
     }
 
 MSLRT_GROUP_API(simd, 32, simd_vote)
@@ -482,19 +484,19 @@ MSLRT_GROUP_API(quad, 4, quad_vote)
 // ---- prefix scans (SIMD-group only) ---------------------------------------------
 template <typename T>
 MSLRT_INLINE T simd_prefix_inclusive_sum(T data, ::msl::rt::Site site = MSL_SITE()) {
-    return simd_detail::collect<T>(site, data, &simd_detail::Prefix<32, T, simd_detail::OpAdd, false, 0>::run);
+    return ::msl::simd_detail::collect<T>(site, data, &::msl::simd_detail::Prefix<32, T, ::msl::simd_detail::OpAdd, false, 0>::run);
 }
 template <typename T>
 MSLRT_INLINE T simd_prefix_exclusive_sum(T data, ::msl::rt::Site site = MSL_SITE()) {
-    return simd_detail::collect<T>(site, data, &simd_detail::Prefix<32, T, simd_detail::OpAdd, true, 0>::run);
+    return ::msl::simd_detail::collect<T>(site, data, &::msl::simd_detail::Prefix<32, T, ::msl::simd_detail::OpAdd, true, 0>::run);
 }
 template <typename T>
 MSLRT_INLINE T simd_prefix_inclusive_product(T data, ::msl::rt::Site site = MSL_SITE()) {
-    return simd_detail::collect<T>(site, data, &simd_detail::Prefix<32, T, simd_detail::OpMul, false, 1>::run);
+    return ::msl::simd_detail::collect<T>(site, data, &::msl::simd_detail::Prefix<32, T, ::msl::simd_detail::OpMul, false, 1>::run);
 }
 template <typename T>
 MSLRT_INLINE T simd_prefix_exclusive_product(T data, ::msl::rt::Site site = MSL_SITE()) {
-    return simd_detail::collect<T>(site, data, &simd_detail::Prefix<32, T, simd_detail::OpMul, true, 1>::run);
+    return ::msl::simd_detail::collect<T>(site, data, &::msl::simd_detail::Prefix<32, T, ::msl::simd_detail::OpMul, true, 1>::run);
 }
 
 }  // namespace metal

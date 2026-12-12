@@ -53,7 +53,7 @@ int main(int, char** argv) {
     LAYOUT(half4x2, 16, 4);   LAYOUT(half4x3, 32, 8);   LAYOUT(half4x4, 32, 8);
 
     // The swizzle proxies add no storage: a vector is its native vector.
-    static_assert(sizeof(swz<float, 0, 1>) == 1);
+    static_assert(sizeof(msl::detail::swz<float, 0, 1>) == 1);
     CHECK(sizeof(float4) == sizeof(float) * 4);
     CHECK(sizeof(array<int, 2>) == 8 && sizeof(array<float4, 3>) == 48);
 

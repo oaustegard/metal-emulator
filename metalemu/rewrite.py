@@ -455,13 +455,15 @@ class _Stream:
 # --------------------------------------------------------------------------- #
 
 class _State:
-    __slots__ = ("frames", "parens", "stmt", "stmt_first")
+    __slots__ = ("frames", "parens", "stmt", "stmt_first", "has_as", "scope")
 
     def __init__(self, base: str):
         self.frames: list = [(base, [])]
         self.parens: list = []
         self.stmt: list = []
         self.stmt_first: Optional[Tok] = None
+        self.has_as = False        # an address-space qualifier was erased in this statement
+        self.scope: list = []      # enclosing namespace headers (statement texts)
 
     @property
     def top(self) -> str:
@@ -473,15 +475,19 @@ class _State:
         s.parens = list(self.parens)
         s.stmt = list(self.stmt)
         s.stmt_first = self.stmt_first
+        s.has_as = self.has_as
+        s.scope = list(self.scope)
         return s
 
     def become(self, other: "_State") -> None:
         self.frames, self.parens = other.frames, other.parens
         self.stmt, self.stmt_first = other.stmt, other.stmt_first
+        self.has_as, self.scope = other.has_as, other.scope
 
     def reset_stmt(self) -> None:
         self.stmt = []
         self.stmt_first = None
+        self.has_as = False
 
 
 def _classify_brace(st: _State) -> str:
@@ -576,6 +582,7 @@ class _Rewriter:
         self.primary_kernels: list = []
         self.pending_inst: list = []
         self.nk = 0                        # kernel block counter
+        self.as_funcs: list = []           # namespace-scope function definitions that had address spaces erased
         self.units: list = []              # (filename, tokens)
         # per-region context
         self.s: Optional[_Stream] = None
@@ -600,8 +607,79 @@ class _Rewriter:
         self.walk(_Stream(toks), "ns", (), False)
         self.units.append((filename, toks))
 
+    # ----------------------------------------- address-space overload folding
+    def note_as_function(self, sp: int) -> None:
+        """A namespace-scope function definition whose parameters had address spaces erased: remember
+        it so finish() can fold overloads that became identical (``f(device T*)`` / ``f(threadgroup T*)``)."""
+        s, st = self.s, self.st
+        close = self.match_close(sp, "{", "}")
+        first = st.stmt_first
+        if close < 0 or first is None or s.has_dir_between(sp, close):
+            return
+        try:
+            start = s.toks.index(first)
+        except ValueError:
+            return
+        k = st.stmt.index("(")
+        name = st.stmt[k - 1] if k > 0 else "?"
+        self.as_funcs.append({"key": (tuple(st.scope), tuple(st.stmt)), "name": name, "stream": s,
+                              "start": start, "open": s.sig[sp], "end": s.sig[close],
+                              "line": first.line, "file": self.filename, "first": first})
+
+    @staticmethod
+    def _fn_body(rec: dict) -> str:
+        toks = rec["stream"].toks
+        parts = []
+        for i in range(rec["open"], rec["end"] + 1):
+            t = toks[i]
+            if t.kind in ("ws", "lc", "bc"):
+                continue
+            x = t.text if t.new is None else t.new
+            if x.strip():
+                parts.append(x.strip())
+        return " ".join(parts)
+
+    @staticmethod
+    def _fn_header(rec: dict) -> str:
+        toks = rec["stream"].toks
+        parts = []
+        for i in range(rec["start"], rec["open"]):
+            t = toks[i]
+            if t.kind in ("ws", "lc", "bc"):
+                continue
+            x = t.text if t.new is None else t.new
+            if x.strip():
+                parts.append(x.strip())
+        return " ".join(parts)
+
+    def fold_as_overloads(self) -> None:
+        seen: dict = {}
+        for rec in self.as_funcs:
+            key = (rec["key"][0], self._fn_header(rec))
+            prior = seen.get(key)
+            if prior is None:
+                seen[key] = rec
+                continue
+            if self._fn_body(prior) == self._fn_body(rec):
+                toks = rec["stream"].toks
+                for i in range(rec["start"], rec["end"] + 1):
+                    t = toks[i]
+                    if t.kind == "ws":
+                        continue
+                    t.pre = t.post = ""
+                    _blank(t)
+            else:
+                saved = self.filename
+                self.filename = rec["file"]
+                self.flag(rec["line"], (
+                    f"'{rec['name']}' is overloaded on address space only (other definition: {prior['file']}:"
+                    f"{prior['line']}) and the bodies differ; address spaces are erased, so such overloads "
+                    "cannot be emulated"), at=rec["first"])
+                self.filename = saved
+
     def finish(self) -> Rewritten:
         self.resolve_instantiations()
+        self.fold_as_overloads()
         single = len(self.units) == 1
         pre = self.preamble(self.units[0][0] if single else None)
         parts = [pre]
@@ -623,6 +701,8 @@ class _Rewriter:
             '#include "msl/rt.h"\n'
             "namespace __msl_gen { struct Reg { explicit Reg(const ::msl::rt::KernelDesc* d) "
             "{ ::msl::rt::register_kernel(d); } }; }\n"
+            "#define __MSL_STR2(x) #x\n"
+            "#define __MSL_STR(x) __MSL_STR2(x)\n"
             "#define __MSL_CAT2(a, b) a##b\n"
             "#define __MSL_CAT(a, b) __MSL_CAT2(a, b)\n"
             "#define __MSL_NS __MSL_CAT(__msl_km_, __COUNTER__)\n"
@@ -709,13 +789,19 @@ class _Rewriter:
                 st.parens.pop()
         elif text == "{":
             kind = _classify_brace(st)
+            if kind == "block" and st.top == "ns" and st.has_as and "(" in st.stmt and not self.in_macro:
+                self.note_as_function(sp)
+            if kind == "ns":
+                st.scope.append(tuple(st.stmt))
             st.frames.append((kind, st.parens))
             st.parens = []
             st.reset_stmt()
             return
         elif text == "}":
             if len(st.frames) > 1:
-                _, saved = st.frames.pop()
+                k, saved = st.frames.pop()
+                if k == "ns" and st.scope:
+                    st.scope.pop()
                 st.parens = saved
             st.reset_stmt()
             return
@@ -846,6 +932,7 @@ class _Rewriter:
                 self.feed(sp)
                 return sp + 1
         # plain qualifier: erase it (constant memory is read-only: it becomes const)
+        st.has_as = True
         if text == "constant":
             prevw = s.text(sp - 1) if sp > 0 else ""
             nxtw = s.text(sp + 1)
@@ -1138,14 +1225,21 @@ class _Rewriter:
             return None
         line = s.tok(sp).line
         first_tok = s.tok(sp)
-        if s.text(p) != "void" or s.tok(p + 1).kind != "id" or s.text(p + 2) not in ("(", "<"):
+        # inside a macro body the name may be built with ##: `k_##NAME##_f`
+        pasted = False
+        e = p + 2
+        if self.in_macro and s.text(p) == "void" and s.tok(p + 1).kind == "id" and s.text(e) == "##":
+            while s.text(e) == "##" and e + 1 < n and s.tok(e + 1).kind in ("id", "num"):
+                e += 2
+            pasted = s.text(e) == "("
+        if not pasted and (s.text(p) != "void" or s.tok(p + 1).kind != "id" or s.text(p + 2) not in ("(", "<")):
             self.flag(line, "kernel declaration form (expected 'kernel void name(...)')", at=first_tok)
             return None
-        name = s.text(p + 1)
-        if s.text(p + 2) == "<":
+        name = s.text(p + 1) if not pasted else "".join(s.text(k) for k in range(p + 1, e))
+        if not pasted and s.text(p + 2) == "<":
             self.flag(line, "explicit specialization of a kernel template", at=first_tok)
             return None
-        lp = p + 2
+        lp = e if pasted else p + 2
         rp = self.match_close(lp, "(", ")")
         if rp < 0:
             return None
@@ -1200,6 +1294,9 @@ class _Rewriter:
                 host_name = self._literal_string(host_attr[1])
             elif macro_name:
                 host_expr, host_name = "#" + name, None
+            elif pasted:
+                # the pasted identifier only exists after preprocessing: stringise it there
+                host_expr, host_name = f"__MSL_STR({name})", None
             else:
                 host_expr, host_name = _cstr(name), name
             block = self.kernel_block(host_expr, name, params, None, line, dropped)

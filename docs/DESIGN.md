@@ -22,6 +22,18 @@ kernel.metal ──rewrite.py──▶ kernel.cpp ──clang++──▶ kernel.
 1. `metalemu/rewrite.py` turns MSL into C++20 that compiles against
    `runtime/include` (WP-B). It keeps line numbers through `#line` so every
    diagnostic and report names a `.metal` line.
+   Address spaces are erased (`device`, `threadgroup`, `constant`, `thread`), so
+   functions overloaded on address space alone become identical. In one
+   namespace scope the rewriter keeps the first and drops each later one whose
+   body is token-identical after erasure; if the bodies differ it emits a
+   `static_assert` naming both `.metal` lines. A Metal program with genuinely
+   different overloads per address space cannot be emulated by erasure.
+   A kernel name built with `##` inside a macro (`k_##NAME##_f`) is registered
+   under the pasted name, stringised after preprocessing (`__MSL_STR`); the
+   host name is then not known to `rewrite()` (`KernelInfo.host_name` is
+   `None`, as for any macro-defined kernel). Emulator-internal names live in
+   `msl::detail` and `msl::*_detail`, never in `metal::`, so a user type named
+   `detail` or `swz` compiles under `using namespace metal;`.
 2. `metalemu/build.py` compiles it with clang++ into a shared module, cached by
    a hash of the rewritten source, the flags and the runtime headers under `~/.cache/metalemu`
    (WP-B). Two flavours: `fast` (no instrumentation) and `checked`
@@ -88,7 +100,11 @@ kernel.metal ──rewrite.py──▶ kernel.cpp ──clang++──▶ kernel.
   does (`rt::simd_collective` in `msl/rt.h`). `rt::collective_warn(site, what)`
   (declared in `msl/simd.h`) records a `collective_divergence` warning. Lanes blocked at a threadgroup
   barrier or finished are inactive. Lanes at the same site asking for
-  different operations is an error.
+  different operations is an error. A shuffle whose computed source lane is
+  outside the SIMD-group (`simd_shuffle` index >= width, `shuffle_up`/`down`
+  past an end, `shuffle_xor` leaving the group) is undefined in Metal; here it
+  returns 0 and records a `collective_divergence` warning once per site, in full
+  and partial groups alike. The rotate variants wrap.
 - **`threadgroup_barrier`** releases when every thread of the threadgroup is
   blocked at a barrier or finished. Threads at different barrier sites, or a
   thread that returned while others wait, is undefined in Metal. The
@@ -248,8 +264,10 @@ The runtime library builds the report as JSON; `host.py` parses it into
 buffer or arena; `count` is how many instances the diagnostic stands for;
 `tg_alloc` counts `rt::tg_alloc` calls summed over all threads; `lines_*` count distinct
 128-byte lines; `other_pc` is the PC of the second access of a race (`site_pc`
-is the first). `counters.buffers` and `counters.tg_bytes` appear only when the
-`lines` check (`MSL_TRACE_LINES`) is on.
+is the first). `counters.buffers`, `counters.tg_bytes`, `tg_simd_accesses`,
+`tg_bank_conflicts` and `simd_table_overflows` appear only when the `lines` check
+(`MSL_TRACE_LINES`) is on; `counters.ops` only for a module built with `ops=True`
+(see Operation counts below).
 
 ```json
 {"kernel": "scale", "ok": true, "grid": [4,1,1], "threadgroup": [256,1,1],
@@ -259,8 +277,73 @@ is the first). `counters.buffers` and `counters.tg_bytes` appear only when the
  "counters": {"threads": 1024, "threadgroups": 4, "simdgroups": 32,
               "barriers": 8, "simd_collectives": 64, "atomics": 0,
               "tg_bytes": {"read": 0, "write": 0}, "tg_alloc": 1024,
-              "buffers": {"0": {"read": 4096, "write": 0, "lines_read": 32, "lines_written": 0}}}}
+              "tg_simd_accesses": 0, "tg_bank_conflicts": 0, "simd_table_overflows": 0,
+              "buffers": {"0": {"read": 4096, "write": 0, "lines_read": 32, "lines_written": 0,
+                                "simd_accesses": 32, "simd_lines": 32}},
+              "ops": {"fp32": 1024, "fp16": 0, "fma": 0, "conv": 0, "int": 3072, "transcendental": 0,
+                      "loads": 2048, "stores": 1024, "per_thread": {"fp32": 1.0, "int": 3.0}}}}
 ```
+
+### Coalescing counters
+
+Lanes of a SIMD-group run one after another as fibers, so a SIMD-group memory
+instruction is rebuilt from the accesses: **(SIMD-group, static access PC, k-th
+execution of that PC by the lane)** is one instruction, executed by every lane
+that reached it (inactive lanes simply do not appear). For each buffer index:
+
+- `simd_accesses`: the number of such instructions that touched the buffer.
+- `simd_lines`: the sum over those instructions of the distinct 128-byte lines
+  their lanes touched. `simd_lines / simd_accesses` is 1 when the lanes share a
+  line, 32 when each lane has its own, and counts a 16-byte access that straddles
+  a line as two. Reads and writes are summed, atomics are ignored.
+
+For threadgroup memory (32 banks of 4 bytes, the bank of byte `b` is `(b/4) mod
+32`): `tg_simd_accesses` counts the instructions and `tg_bank_conflicts` sums
+`(max over banks of the distinct 4-byte words the lanes touch in that bank) - 1`
+over them, so a conflict-free or broadcast access adds 0 and a 32-way conflict
+31. The access PC is the sanitizer-coverage callsite, so a loop the compiler
+unrolled has several PCs and a wider-than-16-byte or `llvm.memcpy` access is not
+seen (the detector blind spots). A table is folded into the counters when its
+SIMD-group reaches a barrier release (a `threadgroup_barrier` for all
+SIMD-groups, a `simdgroup_barrier` for its own), at the end of the threadgroup,
+or at a cap of 262144 device instructions per SIMD-group (4096 for threadgroup
+memory); a cap fold splits instructions and is counted in `simd_table_overflows`,
+which is 0 for the calib jobs. Memory is bounded by that cap per SIMD-group of a
+running threadgroup. The cost is a hash lookup per access, on top of the line
+bitmaps (about 10 to 25 ns per access).
+
+### Operation counts
+
+`build.compile(..., ops=True)` (and `run_emulator.py --ops`, `cli predict`)
+builds the module through LLVM IR: clang emits the optimised IR (same flags,
+plus `-fno-unroll-loops -fno-vectorize -fno-slp-vectorize` so the counts follow
+the source's operations, not this x86 compiler's packaging), `metalemu/opcount.py`
+puts one counter increment at the top of every basic block that does arithmetic,
+and the result is compiled to the module. `counters.ops` holds the dynamic
+totals; `ops.per_thread` divides them by `counters.threads` (threads that exit at
+once count in the divisor). The counters are plain globals, so a dispatch of an
+ops module always uses one worker thread. The definition is **IR level, before
+instruction selection**; a vector operation counts once per lane:
+
+| key | counted |
+|---|---|
+| `fp32` | `fadd fsub fmul fdiv frem fneg fcmp` on float or double; `fabs copysign floor ceil trunc round rint minnum maxnum`; a fused multiply-add counts once |
+| `fp16` | the same on half. The x86 build promotes half arithmetic to float (`fpext`, op, `fptrunc`); a float op whose single-use chain ends in an `fptrunc` to half, and the promotion conversions around it, are counted as fp16 ops, not as fp32 plus conversions |
+| `fma` | sub-count of `fp32` + `fp16`: `llvm.fma`, `llvm.fmuladd`, and an `fmul` with the `contract` flag whose only use is an `fadd`/`fsub` with `contract` in the same block (what the backend fuses; the build uses `-ffp-contract=fast`) |
+| `conv` | `fpext fptrunc sitofp uitofp fptosi fptoui` not absorbed by half arithmetic |
+| `int` | `add sub mul udiv sdiv urem srem shl lshr ashr and or xor icmp select`, integer `llvm.*` intrinsics (`smin umax abs ctlz ...`), and a `getelementptr` with a non-constant index. `zext sext trunc bitcast ptrtoint`, constant-offset `getelementptr`, vector element moves and shuffles are free |
+| `transcendental` | `llvm.exp exp2 exp10 log log2 log10 sin cos tan pow sqrt` and the libm calls of the same functions |
+| `loads`, `stores` | one per instruction (a vector access is one); `atomicrmw`/`cmpxchg` count one of each |
+
+Branches, `phi`, calls into `libmslrt.so` (the scheduler, detectors, barriers)
+and the sanitizer callbacks count nothing; header code inlined into the kernel
+counts as part of it. Blind spots: `llvm.memcpy`/`memset`, inline asm, calls
+through pointers. What the counts are not: the instruction mix of Apple's
+compiler. Where the two disagree on loop overhead (unrolling, address
+arithmetic), `int` is the soft key: on the calib kernels `fp32`, `fma`, `fp16`
+and `conv` equal the hand-derived counts exactly, `int` is within -60%/+60%
+(see `tests/test_counters.py`). `ilp`, the number of independent chains per
+thread, is not measured; `metalemu.timing` takes it as an input.
 
 Diagnostic kinds: `oob`, `race`, `uninit`, `barrier_divergence`,
 `collective_divergence`, `tg_overflow`, `deadlock`, `fault`, `unsupported`.
@@ -278,17 +361,19 @@ gives a functional diff and a timing point. The model predicts GPU time from the
 `checked` run's counters (bytes and cache lines per buffer, threadgroup bytes,
 barriers, collectives, threads) plus operation counts, with constants fitted to
 the M5 Max measurements of `oaustegard/experiments/metal-calib` (see
-`validation/README.md`). The emulator does not produce operation counts; an
-instrumented build is planned, and until then op counts come from the kernel
-source or are omitted, which leaves out the ALU term and records that in
-`assumptions`. The fitted constants include 1.25 µs per dispatch, ~550 GB/s
+`validation/README.md`). Operation counts come from an `ops=True` build
+(Operation counts, above); without them the ALU term is omitted and
+`assumptions` says so. The fitted constants include 1.25 µs per dispatch, ~550 GB/s
 streaming and 1.5e12 iterations/s of a dependent FMA loop. A third of the
 calibration cases are held out of the fit; erisinky kernels measured on the Mac
 are further held-out cases once measured. Acceptance: within 25% on kernels the
 fit did not see. Per-buffer counters `simd_accesses` and `simd_lines` (lines
-touched per SIMD-group access, a coalescing measure) are part of the model
-input; without them strided kernels such as the f32 matvec are underpredicted
-by about 35%, and the emulator does not report them. `validation/README.md`
+touched per SIMD-group access, a coalescing measure; Coalescing counters, above)
+are part of the model input and the emulator measures them; without them strided
+kernels such as the f32 matvec are underpredicted by about 35%.
+`python3 -m metalemu.timing predict --job JOB` (or `metalemu.cli predict JOB`)
+runs a job with the lines and ops counters and prints the predicted M5 Max time
+with its breakdown. `validation/README.md`
 defines the job format, the op-count convention and the fit.
 
 ## Work packages

@@ -1,4 +1,4 @@
-"""Command line: ``python -m metalemu.cli check FILE | run JOB | time JOB``.
+"""Command line: ``python -m metalemu.cli check FILE | run JOB | time JOB | predict JOB``.
 
 ``run`` executes a metal-job/1 file (validation/gen_jobs.py), prints the report and writes each
 output buffer to --out. --module PATH uses a precompiled module; otherwise the job's ``source`` is compiled with metalemu.build. ``time`` repeats the dispatch and prints wall-clock figures.
@@ -46,6 +46,28 @@ def _load(a):
     return gj, job, base, lib, host
 
 
+def run_job(path, *, ops: bool = True, checks="lines", flavour: str = "checked", workers=None):
+    """Compile and run a metal-job/1 file; -> (job, report). With ``ops`` the module is built with the
+    operation-count pass, so ``report.counters["ops"]`` is set (the dispatch then uses one worker);
+    ``checks="lines"`` adds the per-buffer line and SIMD-group coalescing counters."""
+    from . import build, host
+    gj = _gen_jobs()
+    path = Path(path)
+    job = gj.load_job(path, check_files=False)
+    base = path.parent
+    mod = build.compile(base / job["source"], flavour=flavour, defines=job.get("defines") or None, ops=ops)
+    lib = host.Library(mod.path)
+    bufs = {}
+    for k, spec in job["buffers"].items():
+        data = gj.buffer_bytes(spec, base)
+        bufs[int(k)] = data if ("inline" in spec or "hex" in spec) else host.Buffer.from_bytes(data)
+    d = job["dispatch"]
+    kw = {"threads" if d["mode"] == "threads" else "threadgroups": tuple(d["grid"]), "threadgroup": tuple(d["threadgroup"])}
+    tgm = {int(k): v for k, v in job.get("threadgroup_memory", {}).items()}
+    rep = lib.dispatch(job["kernel"], buffers=bufs, threadgroup_memory=tgm or None, workers=workers, checks=checks, **kw)
+    return job, rep
+
+
 def _dispatch(gj, job, base, lib, host, workers):
     bufs, keep = {}, {}
     for k, spec in job["buffers"].items():
@@ -91,6 +113,11 @@ def _cmd_time(a) -> int:
     return 0
 
 
+def _cmd_predict(a) -> int:
+    from . import timing
+    return timing.main(["predict", "--job", a.job] + (["--json"] if a.json else []) + (["--measured", a.measured] if a.measured else []))
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="metalemu", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -106,8 +133,12 @@ def main(argv=None) -> int:
             s.add_argument("--out")
         else:
             s.add_argument("--repeat", type=int, default=5)
+    s = sub.add_parser("predict", help="run a job with the line and op counters and print the predicted M5 Max time")
+    s.add_argument("job")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--measured", help="a Mac results file to print the measured time from")
     a = p.parse_args(argv)
-    return {"check": _cmd_check, "run": _cmd_run, "time": _cmd_time}[a.cmd](a)
+    return {"check": _cmd_check, "run": _cmd_run, "time": _cmd_time, "predict": _cmd_predict}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@
 // state. The caller (dispatch.cpp) serialises dispatches.
 #include "detect.h"
 
+#include <array>
 #include <signal.h>
 #include <sys/mman.h>
 #include <ucontext.h>
@@ -527,9 +528,41 @@ using Clk = std::vector<CE>;
 
 struct BufStat {
     uint64_t rd = 0, wr = 0;
+    uint64_t sa = 0, sl = 0;  // SIMD-group memory instructions, distinct 128-byte lines they touched (summed)
     uint64_t* lr = nullptr;  // bitmap over 128-byte lines of the region
     uint64_t* lw = nullptr;
     uint64_t nbits = 0;
+};
+
+
+// ---- coalescing: SIMD-group memory instructions -------------------------------------------------
+// Lanes of a SIMD-group run one after another as fibers, so an "instruction" is rebuilt from the
+// accesses: (SIMD-group, static access PC, k-th execution of that PC by this lane) is one instruction,
+// executed by every lane that reached it. Entries are kept per SIMD-group and folded into the
+// counters when the SIMD-group reaches a synchronisation point (threadgroup_barrier releases every
+// SIMD-group, simdgroup_barrier its own) or the threadgroup ends. A table is capped; when it fills it
+// is folded early (an instruction split by the fold counts once per part) and the fold is counted.
+constexpr uint32_t kCoCap = 1u << 18;  // device instructions held per SIMD-group (a 4096-iteration loop with 9 loads: 37k)
+constexpr uint32_t kCoLines = 32;      // distinct lines remembered per device instruction (extra ones are counted unmerged)
+constexpr uint32_t kCoWords = 64;      // distinct words remembered per threadgroup instruction
+constexpr uint32_t kCoInline = 4;      // lines stored in the entry; an instruction touching more spills to a side table
+struct CoDev {
+    uint8_t buf;
+    uint8_t n;
+    uint32_t extra;
+    uint32_t spill;  // 0, or 1 + index into SgCo::spill
+    uint32_t lines[kCoInline];
+};
+struct CoTg {
+    uint8_t n;
+    uint32_t words[kCoWords];
+};
+struct SgCo {
+    std::vector<uint32_t> occ;  // [pc id * 32 + lane]: executions so far
+    std::unordered_map<uint64_t, uint32_t> dev_idx, tg_idx;
+    std::vector<CoDev> dev;
+    std::vector<std::array<uint32_t, kCoLines - kCoInline>> spill;
+    std::vector<CoTg> tg;
 };
 
 struct Worker {
@@ -552,6 +585,9 @@ struct Worker {
     std::vector<SubCell> subs;
     // counters
     uint64_t tg_rd = 0, tg_wr = 0;
+    uint64_t tg_sa = 0, tg_conf = 0, co_overflows = 0;
+    std::vector<SgCo> co;
+    std::unordered_map<uint64_t, uint32_t> pcid;
     std::vector<BufStat> bs;
     // diagnostics
     std::unordered_map<DKey, Diag, DKeyHash> diags;
@@ -596,6 +632,9 @@ void reset_worker(Worker& w) {
     w.nregions = 0;
     w.subs.clear();
     w.tg_rd = w.tg_wr = 0;
+    w.tg_sa = w.tg_conf = w.co_overflows = 0;
+    w.co.clear();
+    w.pcid.clear();
     for (BufStat& b : w.bs) {
         free(b.lr);
         free(b.lw);
@@ -965,6 +1004,133 @@ void device_race(Worker& w, Region& R, const Binding& b, uintptr_t a, unsigned n
     if (h.waw.set) emit_dev_hit(w, h.waw, H_WAW, pc, b);
 }
 
+
+inline void co_fold_dev(Worker& w, SgCo& g) {
+    for (const CoDev& e : g.dev) {
+        if (e.buf >= w.bs.size()) continue;
+        w.bs[e.buf].sa++;
+        w.bs[e.buf].sl += e.n + e.extra;
+    }
+    g.dev.clear();
+    g.spill.clear();
+    g.dev_idx.clear();
+}
+
+inline void co_fold_tg(Worker& w, SgCo& g) {
+    for (const CoTg& e : g.tg) {
+        uint8_t cnt[32] = {0};
+        uint32_t deg = 1;
+        for (uint32_t i = 0; i < e.n; i++) {
+            uint8_t c = ++cnt[e.words[i] & 31];
+            if (c > deg) deg = c;
+        }
+        w.tg_sa++;
+        w.tg_conf += deg - 1;
+    }
+    g.tg.clear();
+    g.tg_idx.clear();
+}
+
+void co_fold_all(Worker& w) {
+    for (SgCo& g : w.co) {
+        if (!g.dev.empty()) co_fold_dev(w, g);
+        if (!g.tg.empty()) co_fold_tg(w, g);
+    }
+}
+
+void co_reset_threadgroup(Worker& w, uint32_t nsg) {
+    if (w.co.size() < nsg) w.co.resize(nsg);
+    for (SgCo& g : w.co) std::fill(g.occ.begin(), g.occ.end(), 0u);
+}
+
+// The execution number of this lane's access at `pc`, and the entry key.
+inline uint64_t co_key(Worker& w, SgCo& g, uint64_t pc) {
+    auto it = w.pcid.find(pc);
+    uint32_t id;
+    if (it == w.pcid.end()) {
+        id = (uint32_t)w.pcid.size();
+        w.pcid.emplace(pc, id);
+    } else {
+        id = it->second;
+    }
+    if (g.occ.size() < (size_t)(id + 1) * 32) g.occ.resize((size_t)(id + 1) * 32, 0u);
+    uint32_t occ = g.occ[(size_t)id * 32 + (w.lane & 31)]++;
+    return ((uint64_t)id << 32) | occ;
+}
+
+void co_note_dev(Worker& w, uint8_t buf, uint64_t first, uint64_t last, uint64_t pc) {
+    if (w.sg >= w.co.size()) w.co.resize(w.sg + 1);
+    SgCo& g = w.co[w.sg];
+    uint64_t key = co_key(w, g, pc);
+    auto it = g.dev_idx.find(key);
+    CoDev* e;
+    if (it == g.dev_idx.end()) {
+        if (g.dev.size() >= kCoCap) {
+            co_fold_dev(w, g);
+            w.co_overflows++;
+        }
+        g.dev_idx.emplace(key, (uint32_t)g.dev.size());
+        g.dev.emplace_back();
+        e = &g.dev.back();
+        e->buf = buf;
+        e->n = 0;
+        e->extra = 0;
+        e->spill = 0;
+    } else {
+        e = &g.dev[it->second];
+    }
+    auto at = [&](uint32_t i) -> uint32_t& {
+        return i < kCoInline ? e->lines[i] : g.spill[e->spill - 1][i - kCoInline];
+    };
+    for (uint64_t l = first; l <= last; l++) {
+        bool dup = false;
+        for (uint32_t i = 0; i < e->n; i++)
+            if (at(i) == (uint32_t)l) {
+                dup = true;
+                break;
+            }
+        if (dup) continue;
+        if (e->n >= kCoLines) {
+            e->extra++;
+            continue;
+        }
+        if (e->n == kCoInline && !e->spill) {
+            g.spill.emplace_back();
+            e->spill = (uint32_t)g.spill.size();
+        }
+        at(e->n++) = (uint32_t)l;
+    }
+}
+
+void co_note_tg(Worker& w, uint64_t off, unsigned n, uint64_t pc) {
+    if (w.sg >= w.co.size()) w.co.resize(w.sg + 1);
+    SgCo& g = w.co[w.sg];
+    uint64_t key = co_key(w, g, pc);
+    auto it = g.tg_idx.find(key);
+    CoTg* e;
+    if (it == g.tg_idx.end()) {
+        if (g.tg.size() >= kCoCap / 4) {
+            co_fold_tg(w, g);
+            w.co_overflows++;
+        }
+        g.tg_idx.emplace(key, (uint32_t)g.tg.size());
+        g.tg.emplace_back();
+        e = &g.tg.back();
+        e->n = 0;
+    } else {
+        e = &g.tg[it->second];
+    }
+    for (uint64_t wi = off >> 2; wi <= (off + n - 1) >> 2; wi++) {
+        bool dup = false;
+        for (uint32_t i = 0; i < e->n; i++)
+            if (e->words[i] == (uint32_t)wi) {
+                dup = true;
+                break;
+            }
+        if (!dup && e->n < kCoWords) e->words[e->n++] = (uint32_t)wi;
+    }
+}
+
 // ============================================================================
 // Access handling
 // ============================================================================
@@ -993,6 +1159,7 @@ void buffer_access(Worker& w, Region& R, uintptr_t a, unsigned n, bool wr, uint6
         uint64_t off = a - R.lo;
         bump_lines(wr ? s.lw : s.lr, nlines, off >> 7, (off + n - 1) >> 7);
         s.nbits = nlines;
+        if (w.in_tg) co_note_dev(w, (uint8_t)b->index, off >> 7, (off + n - 1) >> 7, pc);
     }
     if ((fl & MSL_CHECK_RACES) && w.in_tg) device_race(w, R, *b, a, n, wr, pc);
 }
@@ -1021,7 +1188,10 @@ void emit_uninit(Worker& w, uint64_t off, unsigned n, uint64_t pc) {
 
 void arena_access(Worker& w, uintptr_t a, unsigned n, bool wr, uint64_t pc, uint32_t fl) {
     const bool atomic = w.atomic_depth > 0;
-    if (!atomic && (fl & MSL_TRACE_LINES)) (wr ? w.tg_wr : w.tg_rd) += n;
+    if (!atomic && (fl & MSL_TRACE_LINES)) {
+        (wr ? w.tg_wr : w.tg_rd) += n;
+        if (w.in_tg && a >= w.arena_lo && a + n <= w.arena_hi) co_note_tg(w, a - w.arena_lo, n, pc);
+    }
     if (!w.cells || !w.in_tg || !(fl & (MSL_CHECK_BOUNDS | MSL_CHECK_RACES | MSL_CHECK_UNINIT))) return;
     const uint64_t off = a - w.arena_lo;
     const uint64_t w0 = off >> 2, w1 = (off + n - 1) >> 2;
@@ -1457,6 +1627,7 @@ void begin_threadgroup(uint32_t tg_linear, void* arena, size_t arena_size, size_
     w.hb_rel.clear();
     w.tid = w.sg = w.lane = 0;
     w.se.assign((size_t)(nthreads + 31) / 32 + 1, 1);
+    if (g_flags & MSL_TRACE_LINES) co_reset_threadgroup(w, (nthreads + 31) / 32 + 1);
     w.nregions = 0;
     w.subs.clear();
     if (!g_active.load(std::memory_order_relaxed)) return;
@@ -1487,6 +1658,7 @@ void begin_threadgroup(uint32_t tg_linear, void* arena, size_t arena_size, size_
 
 void end_threadgroup() {
     Worker& w = cur();
+    if (g_flags & MSL_TRACE_LINES) co_fold_all(w);
     w.in_tg = false;
     w.atomic_depth = 0;
 }
@@ -1511,6 +1683,7 @@ void set_current_thread(uint32_t tid_in_tg, uint32_t simdgroup, uint32_t lane) {
 
 void on_threadgroup_barrier(uint32_t flags) {
     Worker& w = cur();
+    if (g_flags & MSL_TRACE_LINES) co_fold_all(w);
     if (flags & rt::MEM_THREADGROUP) w.tg_epoch++;
     if (flags & rt::MEM_DEVICE) {
         w.dev_epoch++;
@@ -1523,6 +1696,11 @@ void on_threadgroup_barrier(uint32_t flags) {
 
 void on_simdgroup_barrier(uint32_t simdgroup, uint32_t flags) {
     Worker& w = cur();
+    if ((g_flags & MSL_TRACE_LINES) && simdgroup < w.co.size()) {
+        SgCo& g = w.co[simdgroup];
+        if (!g.dev.empty()) co_fold_dev(w, g);
+        if (!g.tg.empty()) co_fold_tg(w, g);
+    }
     if (!(flags & rt::MEM_THREADGROUP)) return;
     if (simdgroup >= w.se.size()) w.se.resize(simdgroup + 1, 1);
     w.se[simdgroup]++;
@@ -1664,11 +1842,14 @@ void end_dispatch(const std::string& counters_json) {
     // ---- merge diagnostics ----
     std::unordered_map<DKey, Diag, DKeyHash> merged;
     uint64_t dropped = 0;
-    uint64_t tg_rd = 0, tg_wr = 0;
+    uint64_t tg_rd = 0, tg_wr = 0, tg_sa = 0, tg_conf = 0, co_ovf = 0;
     for (Worker* w : g_workers) {
         dropped += w->dropped;
         tg_rd += w->tg_rd;
         tg_wr += w->tg_wr;
+        tg_sa += w->tg_sa;
+        tg_conf += w->tg_conf;
+        co_ovf += w->co_overflows;
         for (auto& kv : w->diags) {
             auto it = merged.find(kv.first);
             if (it == merged.end()) {
@@ -1708,9 +1889,11 @@ void end_dispatch(const std::string& counters_json) {
         std::vector<uint64_t> acc_r, acc_w;
         for (uint32_t i = 0; i < g_nbuffers; i++) {
             if (!g_idx[i].region) continue;
-            uint64_t rd = 0, wr = 0, nbits = 0;
+            uint64_t rd = 0, wr = 0, nbits = 0, sa = 0, sl = 0;
             for (Worker* w : g_workers) {
                 if (i >= w->bs.size()) continue;
+                sa += w->bs[i].sa;
+                sl += w->bs[i].sl;
                 rd += w->bs[i].rd;
                 wr += w->bs[i].wr;
                 nbits = std::max(nbits, w->bs[i].nbits);
@@ -1730,6 +1913,7 @@ void end_dispatch(const std::string& counters_json) {
             buffers.key(std::to_string(i).c_str()).begin_obj();
             buffers.key("read").u64(rd).key("write").u64(wr);
             buffers.key("lines_read").u64(lr).key("lines_written").u64(lw);
+            buffers.key("simd_accesses").u64(sa).key("simd_lines").u64(sl);
             buffers.end_obj();
         }
     }
@@ -1752,6 +1936,8 @@ void end_dispatch(const std::string& counters_json) {
     if (!sched_ok) j.key("scheduler_counters_invalid").boolean(true);
     if (g_flags & MSL_TRACE_LINES) {
         j.key("tg_bytes").begin_obj().key("read").u64(tg_rd).key("write").u64(tg_wr).end_obj();
+        j.key("tg_simd_accesses").u64(tg_sa).key("tg_bank_conflicts").u64(tg_conf);
+        j.key("simd_table_overflows").u64(co_ovf);
         j.key("buffers").raw(buffers.out);
     }
     if (dropped) j.key("diagnostics_dropped").u64(dropped);

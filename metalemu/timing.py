@@ -1,6 +1,7 @@
 """Predict the GPU time of one kernel dispatch on an Apple M5 Max from the counters of an emulator run.
 
     python3 -m metalemu.timing predict REPORT.json [--ops OPS.json] [--no-priors]
+    python3 -m metalemu.timing predict --job JOB.json [--measured RESULTS.json]   # runs the job (lines + ops), then predicts
     python3 -m metalemu.timing show                 # the constants, with where each came from
     python3 -m metalemu.timing fit [...]            # fit the constants to the calib jobs (metalemu.timing_calib)
 
@@ -17,13 +18,14 @@ Inputs
               simd_accesses  SIMD-group load/store instructions executed on the buffer
               simd_lines     distinct 128-byte lines they touched, summed over those instructions
             Their ratio is the coalescing factor (1 = the 32 lanes share a line, 32 = one line each).
-  ops       optional {fp32, fp16, conv, int, transcendental, ilp}: the arithmetic the kernel executed,
+  ops       optional (default: counters.ops, which an ops=True emulator run measures; DESIGN.md "Operation counts")
+            {fp32, fp16, conv, int, transcendental, ilp}: the arithmetic the kernel executed,
             in ALU instructions (one fused multiply-add, add, compare, shift, address or loop-counter
             op counts 1; memory instructions and branches do not), summed over all threads. fp16 is
             half-precision arithmetic, conv is half<->float conversion (costed apart: on the M5 Max
             a conversion costs several times a half FMA, see the fit report). `ilp` is the number
-            of independent dependency chains a thread runs (default 1). Another package supplies these; without them the ALU term is
-            None and the prediction is a lower bound.
+            of independent dependency chains a thread runs (default 1; the emulator cannot measure it). Without op counts the ALU
+            term is None and the prediction is a lower bound.
 
 Model (all times in microseconds)
   total = dispatch + max(launch, body)
@@ -139,6 +141,16 @@ def _num(d: dict, key: str, where: str = "counters"):
     return v
 
 
+def ops_from_counters(o: dict, ilp: float | None = None) -> dict:
+    """The model's op dict from `counters.ops` of an ops=True run: the totals of fp32, fp16, conv, int and
+    transcendental (fma, loads, stores and per_thread are not model inputs). `ilp` is not measurable
+    here: pass it if known, else it is left out and the model assumes 1."""
+    out = {k: o[k] for k in OP_KEYS if o.get(k) is not None}
+    if ilp is not None:
+        out["ilp"] = ilp
+    return out
+
+
 def predict(counters: dict, ops: dict | None = None, constants: Constants | None = None, use_priors: bool = True) -> Prediction:
     """Predicted GPU microseconds for one dispatch. See the module docstring for the model.
 
@@ -147,6 +159,9 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
     c = constants or default_constants()
     k = _counters(counters)
     assumptions: list[str] = []
+    if ops is None and isinstance(k.get("ops"), dict):
+        ops = ops_from_counters(k["ops"])   # measured by the instrumented build (docs/DESIGN.md "Operation counts")
+        assumptions.append("alu: op counts measured by the emulator (counters.ops)")
     prior_used: dict[str, set] = {}          # term -> prior constants it used
 
     threads = _num(k, "threads")
@@ -286,15 +301,52 @@ def _cmd_show(args) -> int:
     return 0
 
 
+def predict_job(path, constants: Constants | None = None, use_priors: bool = True, measured: str | None = None):
+    """Run the job file with the line and op counters on and predict its GPU time.
+    -> (Prediction, report, info) where info holds the job name and, if known, the measured time."""
+    from . import cli
+    job, rep = cli.run_job(path, ops=True, checks="lines")
+    k = dict(rep.counters)
+    ops = None
+    ilp = None
+    try:                                   # the one input the emulator cannot measure: independent chains per thread
+        from . import timing_calib
+        ilp = timing_calib.analytic(job)[1].get("ilp")
+    except (ValueError, KeyError, ImportError, OSError):
+        ilp = None
+    if isinstance(k.get("ops"), dict):
+        ops = ops_from_counters(k["ops"], ilp)
+    p = predict(k, ops, constants, use_priors=use_priors)
+    info = {"job": job.get("name"), "emulator_ok": rep.ok, "ilp": ilp, "ops": k.get("ops"), "measured_us": None}
+    if measured:
+        from . import timing_calib
+        doc = json.loads(Path(measured).read_text())
+        info["measured_us"] = timing_calib.run_time(doc, job)
+    return p, rep, info
+
+
 def _cmd_predict(args) -> int:
-    report = json.loads(Path(args.report).read_text())
-    ops = json.loads(Path(args.ops).read_text()) if args.ops else None
-    p = predict(report, ops, Constants.load(args.constants), use_priors=not args.no_priors)
+    if bool(args.report) == bool(args.job):
+        print("give a REPORT.json or --job JOB.json", file=sys.stderr)
+        return 2
+    consts = Constants.load(args.constants)
+    info = {}
+    if args.job:
+        p, rep, info = predict_job(args.job, consts, not args.no_priors, args.measured)
+    else:
+        report = json.loads(Path(args.report).read_text())
+        ops = json.loads(Path(args.ops).read_text()) if args.ops else None
+        p = predict(report, ops, consts, use_priors=not args.no_priors)
     if args.json:
-        json.dump(p.to_dict(), sys.stdout, indent=1)
+        json.dump({**p.to_dict(), **({"job": info} if info else {})}, sys.stdout, indent=1)
         print()
     else:
-        print(p.explain())
+        print((f"{info['job']}: " if info.get("job") else "") + p.explain())
+        if info.get("measured_us") is not None:
+            print(f"  measured on the M5 Max: {info['measured_us']:.2f} us; predicted {p.total_us / info['measured_us'] - 1:+.1%}")
+        if info.get("ops"):
+            o = info["ops"]
+            print("  ops per thread: " + ", ".join(f"{k} {v:.4g}" for k, v in (o.get("per_thread") or {}).items() if v))
         for a in p.assumptions:
             print(f"  note: {a}")
     return 0
@@ -306,7 +358,9 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("show").set_defaults(fn=_cmd_show)
     p = sub.add_parser("predict")
-    p.add_argument("report")
+    p.add_argument("report", nargs="?")
+    p.add_argument("--job", help="a metal-job/1 file: run it in the emulator (lines + ops) and predict")
+    p.add_argument("--measured", help="with --job: a Mac results file (metal-calib or metal_run) to print the measured time from")
     p.add_argument("--ops")
     p.add_argument("--no-priors", action="store_true")
     p.add_argument("--json", action="store_true")

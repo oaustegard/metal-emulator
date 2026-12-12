@@ -30,7 +30,7 @@ inline int finish(const char* name) {
 // ---- value comparison -------------------------------------------------------------------
 // exact: same bits, except that any two NaNs are equal
 template <class T> inline bool same(T a, T b) {
-    if constexpr (metal::detail::is_fp<T>) {
+    if constexpr (msl::detail::is_fp<T>) {
         const float fa = (float)a, fb = (float)b;
         if (fa != fa && fb != fb) return true;
         return std::memcmp(&a, &b, sizeof(T)) == 0;
@@ -40,12 +40,12 @@ template <class T> inline bool same(T a, T b) {
 }
 
 // the lanes of a vector-like value, as a vec
-template <class V> inline auto vv(const V& v) { return metal::detail::as_vec(v); }
+template <class V> inline auto vv(const V& v) { return msl::detail::as_vec(v); }
 
 // is(v, e0, e1, ...): every lane of v equals the expected value converted to the lane type
 template <class V, class... E> inline bool is(const V& v, E... e) {
-    using T = metal::detail::velem<V>;
-    constexpr int n = metal::detail::vn<V>;
+    using T = msl::detail::velem<V>;
+    constexpr int n = msl::detail::vn<V>;
     static_assert(sizeof...(E) == (size_t)n, "is(): wrong number of expected lanes");
     const T want[] = {(T)e...};
     const auto x = vv(v);

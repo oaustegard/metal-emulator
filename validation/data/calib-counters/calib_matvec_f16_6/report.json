@@ -1,0 +1,77 @@
+{
+ "kernel": "matvec_f16_6",
+ "ok": true,
+ "counters": {
+  "threads": 8192,
+  "threadgroups": 128,
+  "simdgroups": 256,
+  "barriers": 0,
+  "simdgroup_barriers": 0,
+  "simd_collectives": 0,
+  "group_collectives": 0,
+  "atomics": 0,
+  "tg_alloc": 0,
+  "yields": 0,
+  "tg_bytes": {
+   "read": 0,
+   "write": 0
+  },
+  "tg_simd_accesses": 0,
+  "tg_bank_conflicts": 0,
+  "simd_table_overflows": 0,
+  "buffers": {
+   "0": {
+    "read": 262144,
+    "write": 0,
+    "lines_read": 1,
+    "lines_written": 0,
+    "simd_accesses": 2048,
+    "simd_lines": 2048
+   },
+   "1": {
+    "read": 67108864,
+    "write": 0,
+    "lines_read": 524288,
+    "lines_written": 0,
+    "simd_accesses": 1048576,
+    "simd_lines": 33554432
+   },
+   "2": {
+    "read": 402653184,
+    "write": 0,
+    "lines_read": 384,
+    "lines_written": 0,
+    "simd_accesses": 6291456,
+    "simd_lines": 6291456
+   },
+   "3": {
+    "read": 0,
+    "write": 196608,
+    "lines_read": 0,
+    "lines_written": 1536,
+    "simd_accesses": 1536,
+    "simd_lines": 1536
+   }
+  },
+  "ops": {
+   "fp32": 201326592,
+   "fp16": 0,
+   "fma": 201326592,
+   "conv": 234881024,
+   "int": 503513088,
+   "transcendental": 0,
+   "loads": 235020288,
+   "stores": 57344,
+   "per_thread": {
+    "fp32": 24576.0,
+    "fp16": 0.0,
+    "fma": 24576.0,
+    "conv": 28672.0,
+    "int": 61464.0,
+    "transcendental": 0.0,
+    "loads": 28689.0,
+    "stores": 7.0
+   }
+  }
+ }
+}

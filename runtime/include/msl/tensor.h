@@ -79,7 +79,10 @@ private:
     IndexType e_[sizeof...(Es) ? sizeof...(Es) : 1];
 };
 
+}  // namespace metal
+namespace msl {
 namespace tensor_detail {
+using namespace ::metal;
 template <class I, size_t R, class Seq>
 struct dext;
 template <class I, size_t R, size_t... Is>
@@ -89,9 +92,11 @@ struct dext<I, R, std::index_sequence<Is...>> {
     using type = extents<I, dyn<Is>...>;
 };
 }  // namespace tensor_detail
+}  // namespace msl
+namespace metal {
 
 template <class IndexType, size_t Rank>
-using dextents = typename tensor_detail::dext<IndexType, Rank, std::make_index_sequence<Rank>>::type;
+using dextents = typename ::msl::tensor_detail::dext<IndexType, Rank, std::make_index_sequence<Rank>>::type;
 
 // ---- tensor -----------------------------------------------------------------
 template <class T, class Extents, class Tag = tensor_handle, class... Tags>
@@ -144,7 +149,7 @@ public:
     // extent. Past the end gives an empty extent (Apple: undefined).
     template <class... O, class = std::enable_if_t<sizeof...(O) == rank && (std::is_convertible<O, long>::value && ...)>>
     auto slice(O... offs) const {
-        using E = typename tensor_detail::dext<index_type, rank, std::make_index_sequence<rank>>::type;
+        using E = typename ::msl::tensor_detail::dext<index_type, rank, std::make_index_sequence<rank>>::type;
         return slice_impl<E>(std::make_index_sequence<rank>{}, static_cast<long>(offs)...);
     }
     // t.slice<E0, E1>(o0, o1): static extents (dynamic_extent = to the end).

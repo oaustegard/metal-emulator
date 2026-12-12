@@ -47,7 +47,10 @@ MSL_RT_API void collective_warn(const Site& site, const char* what);
 
 namespace metal {
 
+}  // namespace metal
+namespace msl {
 namespace sgm_detail {
+using namespace ::metal;
 
 MSLRT_INLINE uint32_t lane_id() { return ::msl::rt::builtin_ptr(::msl::rt::Builtin::thread_index_in_simdgroup)[0]; }
 // first element of the pair lane l holds: row fm, column fn (and fn + 1)
@@ -73,6 +76,8 @@ inline void check_fn(void* ctx, const void* const*, void* const*, uint64_t mask,
                                    "(undefined in Metal; the missing lanes' elements are not updated)");
 }
 }  // namespace sgm_detail
+}  // namespace msl
+namespace metal {
 
 template <class T, int Cols, int Rows>
 struct simdgroup_matrix {
@@ -95,12 +100,12 @@ struct simdgroup_matrix {
     // The two elements this lane holds. Writes change this lane's share only.
     MSLRT_INLINE vec<T, 2>& thread_elements() {
         int fm, fn;
-        sgm_detail::lane_elem(sgm_detail::lane_id(), fm, fn);
+        ::msl::sgm_detail::lane_elem(::msl::sgm_detail::lane_id(), fm, fn);
         return *reinterpret_cast<vec<T, 2>*>(&_m[fm][fn]);
     }
     MSLRT_INLINE const vec<T, 2>& thread_elements() const {
         int fm, fn;
-        sgm_detail::lane_elem(sgm_detail::lane_id(), fm, fn);
+        ::msl::sgm_detail::lane_elem(::msl::sgm_detail::lane_id(), fm, fn);
         return *reinterpret_cast<const vec<T, 2>*>(&_m[fm][fn]);
     }
 };
@@ -118,7 +123,10 @@ MSLRT_INLINE simdgroup_matrix<T, Cols, Rows> make_filled_simdgroup_matrix(T v) {
     return m;
 }
 
+}  // namespace metal
+namespace msl {
 namespace sgm_detail {
+using namespace ::metal;
 // Exchange: every active lane's own two elements go into every active lane's copy.
 template <class M>
 inline void gather_fn(void*, const void* const* in, void* const* out, uint64_t mask, uint32_t width) {
@@ -173,32 +181,34 @@ inline void mul_fn(void* ctx, const void* const* in, void* const* out, uint64_t 
         if ((mask >> t) & 1) *static_cast<D*>(out[t]) = d;
 }
 }  // namespace sgm_detail
+}  // namespace msl
+namespace metal {
 
 template <class T, class U>
 MSLRT_INLINE void simdgroup_load(simdgroup_matrix<T, 8, 8>& d, const U* src, ulong elements_per_row = 8,
                                  ulong2 matrix_origin = ulong2(0, 0), bool transpose_matrix = false,
                                  ::msl::rt::Site site = MSL_SITE()) {
     using M = simdgroup_matrix<T, 8, 8>;
-    sgm_detail::SiteCtx cx{site};
-    ::msl::rt::simd_collective(site, &d, &d, sgm_detail::check_fn, &cx);  // all lanes have arrived
+    ::msl::sgm_detail::SiteCtx cx{site};
+    ::msl::rt::simd_collective(site, &d, &d, ::msl::sgm_detail::check_fn, &cx);  // all lanes have arrived
     int fm, fn;
-    sgm_detail::lane_elem(sgm_detail::lane_id(), fm, fn);
+    ::msl::sgm_detail::lane_elem(::msl::sgm_detail::lane_id(), fm, fn);
     for (int k = 0; k < 2; ++k)
         d._m[fm][fn + k] = static_cast<T>(
-            src[sgm_detail::tile_index(fm, fn + k, elements_per_row, matrix_origin.x, matrix_origin.y, transpose_matrix)]);
-    ::msl::rt::simd_collective(site, &d, &d, sgm_detail::gather_fn<M>, nullptr);
+            src[::msl::sgm_detail::tile_index(fm, fn + k, elements_per_row, matrix_origin.x, matrix_origin.y, transpose_matrix)]);
+    ::msl::rt::simd_collective(site, &d, &d, ::msl::sgm_detail::gather_fn<M>, nullptr);
 }
 
 template <class T, class U>
 MSLRT_INLINE void simdgroup_store(const simdgroup_matrix<T, 8, 8>& a, U* dst, ulong elements_per_row = 8,
                                   ulong2 matrix_origin = ulong2(0, 0), bool transpose_matrix = false,
                                   ::msl::rt::Site site = MSL_SITE()) {
-    sgm_detail::SiteCtx cx{site};
-    ::msl::rt::simd_collective(site, &a, nullptr, sgm_detail::check_fn, &cx);
+    ::msl::sgm_detail::SiteCtx cx{site};
+    ::msl::rt::simd_collective(site, &a, nullptr, ::msl::sgm_detail::check_fn, &cx);
     int fm, fn;
-    sgm_detail::lane_elem(sgm_detail::lane_id(), fm, fn);
+    ::msl::sgm_detail::lane_elem(::msl::sgm_detail::lane_id(), fm, fn);
     for (int k = 0; k < 2; ++k)
-        dst[sgm_detail::tile_index(fm, fn + k, elements_per_row, matrix_origin.x, matrix_origin.y, transpose_matrix)] =
+        dst[::msl::sgm_detail::tile_index(fm, fn + k, elements_per_row, matrix_origin.x, matrix_origin.y, transpose_matrix)] =
             static_cast<U>(a._m[fm][fn + k]);
 }
 
@@ -207,12 +217,12 @@ template <class TD, class TA, class TB, class TC>
 MSLRT_INLINE void simdgroup_multiply_accumulate(simdgroup_matrix<TD, 8, 8>& d, const simdgroup_matrix<TA, 8, 8>& a,
                                                 const simdgroup_matrix<TB, 8, 8>& b, const simdgroup_matrix<TC, 8, 8>& c,
                                                 ::msl::rt::Site site = MSL_SITE()) {
-    using Args = sgm_detail::MulArgs<simdgroup_matrix<TD, 8, 8>, simdgroup_matrix<TA, 8, 8>, simdgroup_matrix<TB, 8, 8>,
+    using Args = ::msl::sgm_detail::MulArgs<simdgroup_matrix<TD, 8, 8>, simdgroup_matrix<TA, 8, 8>, simdgroup_matrix<TB, 8, 8>,
                                      simdgroup_matrix<TC, 8, 8>>;
     Args ar{&a, &b, &c};
-    sgm_detail::SiteCtx cx{site};
+    ::msl::sgm_detail::SiteCtx cx{site};
     ::msl::rt::simd_collective(site, &ar, &d,
-                               sgm_detail::mul_fn<simdgroup_matrix<TD, 8, 8>, simdgroup_matrix<TA, 8, 8>,
+                               ::msl::sgm_detail::mul_fn<simdgroup_matrix<TD, 8, 8>, simdgroup_matrix<TA, 8, 8>,
                                                   simdgroup_matrix<TB, 8, 8>, simdgroup_matrix<TC, 8, 8>>,
                                &cx);
 }
@@ -222,12 +232,12 @@ template <class TD, class TA, class TB>
 MSLRT_INLINE void simdgroup_multiply(simdgroup_matrix<TD, 8, 8>& d, const simdgroup_matrix<TA, 8, 8>& a,
                                      const simdgroup_matrix<TB, 8, 8>& b, ::msl::rt::Site site = MSL_SITE()) {
     using NoC = simdgroup_matrix<TD, 8, 8>;
-    using Args = sgm_detail::MulArgs<simdgroup_matrix<TD, 8, 8>, simdgroup_matrix<TA, 8, 8>, simdgroup_matrix<TB, 8, 8>, NoC>;
+    using Args = ::msl::sgm_detail::MulArgs<simdgroup_matrix<TD, 8, 8>, simdgroup_matrix<TA, 8, 8>, simdgroup_matrix<TB, 8, 8>, NoC>;
     Args ar{&a, &b, nullptr};
-    sgm_detail::SiteCtx cx{site};
+    ::msl::sgm_detail::SiteCtx cx{site};
     ::msl::rt::simd_collective(
         site, &ar, &d,
-        sgm_detail::mul_fn<simdgroup_matrix<TD, 8, 8>, simdgroup_matrix<TA, 8, 8>, simdgroup_matrix<TB, 8, 8>, NoC>, &cx);
+        ::msl::sgm_detail::mul_fn<simdgroup_matrix<TD, 8, 8>, simdgroup_matrix<TA, 8, 8>, simdgroup_matrix<TB, 8, 8>, NoC>, &cx);
 }
 
 }  // namespace metal

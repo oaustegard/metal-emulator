@@ -8,7 +8,7 @@ using namespace metal;
 typedef __int128 i128;
 
 template <class T> constexpr int B = (int)sizeof(T) * 8;
-template <class T> using U = metal::detail::unsigned_of<T>;
+template <class T> using U = msl::detail::unsigned_of<T>;
 
 template <class T> static T ref_clz(T v) { int n = 0; for (int i = B<T> - 1; i >= 0 && !(((U<T>)v >> i) & 1); --i) ++n; return (T)n; }
 template <class T> static T ref_ctz(T v) { int n = 0; for (int i = 0; i < B<T> && !(((U<T>)v >> i) & 1); ++i) ++n; return (T)n; }

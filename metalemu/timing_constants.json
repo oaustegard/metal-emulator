@@ -3,63 +3,63 @@
  "target": "Apple M5 Max GPU, 128 GB unified memory, macOS 27.2.1 (build 26B131); quantities are GPU microseconds of one dispatch inside a pass",
  "constants": {
   "t_dispatch_us": {
-   "value": 1.1660092405206552,
+   "value": 1.1768252861180686,
    "unit": "us",
    "status": "fitted",
    "provenance": "fitted by `python3 -m metalemu.timing fit` on 23 in-sample calib cases, runs metal.json, metal-rerun.json (metal-calib, M5 Max); GPU time of one dispatch of a one-thread kernel inside a pass",
    "role": "GPU time of one dispatch of a one-thread kernel inside a pass"
   },
   "bw_dram_gbs": {
-   "value": 572.1028403065096,
+   "value": 592.6126675332445,
    "unit": "GB/s",
    "status": "fitted",
    "provenance": "fitted by `python3 -m metalemu.timing fit` on 23 in-sample calib cases, runs metal.json, metal-rerun.json (metal-calib, M5 Max); streaming bandwidth once the traffic is far past the cache",
    "role": "streaming bandwidth once the traffic is far past the cache"
   },
   "bw_cache_gbs": {
-   "value": 1274.6751576057572,
+   "value": 1333.3669656647605,
    "unit": "GB/s",
    "status": "fitted",
    "provenance": "fitted by `python3 -m metalemu.timing fit` on 23 in-sample calib cases, runs metal.json, metal-rerun.json (metal-calib, M5 Max); streaming bandwidth while the traffic fits the system-level cache",
    "role": "streaming bandwidth while the traffic fits the system-level cache"
   },
   "cache_s0_mb": {
-   "value": 7.3243814522487805,
+   "value": 7.536682755874206,
    "unit": "MB",
    "status": "fitted",
    "provenance": "fitted by `python3 -m metalemu.timing fit` on 23 in-sample calib cases, runs metal.json, metal-rerun.json (metal-calib, M5 Max); traffic at which the bandwidth is halfway between cache and DRAM",
    "role": "traffic at which the bandwidth is halfway between cache and DRAM"
   },
   "cache_p": {
-   "value": 2.115855681731761,
+   "value": 2.0778435236925628,
    "unit": "",
    "status": "fitted",
    "provenance": "fitted by `python3 -m metalemu.timing fit` on 23 in-sample calib cases, runs metal.json, metal-rerun.json (metal-calib, M5 Max); sharpness of the cache-to-DRAM transition",
    "role": "sharpness of the cache-to-DRAM transition"
   },
   "stride_penalty": {
-   "value": 0.6310639679120078,
+   "value": 0.6923366437695667,
    "unit": "",
    "status": "fitted",
    "provenance": "fitted by `python3 -m metalemu.timing fit` on 23 in-sample calib cases, runs metal.json, metal-rerun.json (metal-calib, M5 Max); extra DRAM cost of a buffer whose SIMD loads touch 32 separate lines instead of 1",
    "role": "extra DRAM cost of a buffer whose SIMD loads touch 32 separate lines instead of 1"
   },
   "tg_launch_ns": {
-   "value": 0.6534091402803027,
+   "value": 0.6531220222532373,
    "unit": "ns",
    "status": "fitted",
    "provenance": "fitted by `python3 -m metalemu.timing fit` on 23 in-sample calib cases, runs metal.json, metal-rerun.json (metal-calib, M5 Max); front-end cost per threadgroup; a floor on the time of a kernel with many small groups",
    "role": "front-end cost per threadgroup; a floor on the time of a kernel with many small groups"
   },
   "chain_rate_gops": {
-   "value": 2155.28489033795,
+   "value": 1465.1147067681131,
    "unit": "Gop/s",
    "status": "fitted",
    "provenance": "fitted by `python3 -m metalemu.timing fit` on 23 in-sample calib cases, runs metal.json, metal-rerun.json (metal-calib, M5 Max); ALU ops per second one independent dependency chain per thread sustains with the GPU full",
    "role": "ALU ops per second one independent dependency chain per thread sustains with the GPU full"
   },
   "peak_rate_gops": {
-   "value": 10049.38469475083,
+   "value": 7701.773886752209,
    "unit": "Gop/s",
    "status": "fitted",
    "provenance": "fitted by `python3 -m metalemu.timing fit` on 23 in-sample calib cases, runs metal.json, metal-rerun.json (metal-calib, M5 Max); ALU ops per second when every thread has enough independent work",
@@ -73,14 +73,14 @@
    "role": "cost of a half-precision arithmetic op in fp32 ops"
   },
   "c_conv": {
-   "value": 1.5045523966244394,
+   "value": 1.3544657153533157,
    "unit": "",
    "status": "fitted",
    "provenance": "fitted by `python3 -m metalemu.timing fit` on 23 in-sample calib cases, runs metal.json, metal-rerun.json (metal-calib, M5 Max); cost of a half<->float conversion in fp32 ops",
    "role": "cost of a half<->float conversion in fp32 ops"
   },
   "c_int": {
-   "value": 0.9505744066133565,
+   "value": 0.4856941959447232,
    "unit": "",
    "status": "fitted",
    "provenance": "fitted by `python3 -m metalemu.timing fit` on 23 in-sample calib cases, runs metal.json, metal-rerun.json (metal-calib, M5 Max); cost of an integer op in fp32 ops",
@@ -94,7 +94,7 @@
    "role": "cost of a transcendental op in fp32 ops"
   },
   "overlap_leak": {
-   "value": 0.9341442984190754,
+   "value": 0.7789681807296636,
    "unit": "",
    "status": "fitted",
    "provenance": "fitted by `python3 -m metalemu.timing fit` on 23 in-sample calib cases, runs metal.json, metal-rerun.json (metal-calib, M5 Max); share of the non-binding terms that adds to the binding one (0 = perfect overlap, 1 = none)",
@@ -168,7 +168,7 @@
   "held_out": 13,
   "holdout_rule": "Within each family of cases, ordered by size (copy and triad: MB per buffer; threadgroup sweeps: threads per group; matvec: token columns; sweeps: log2 size), the cases at positions 1, 4, 7, ... (0-based) are held out; the rest are in-sample. The rule was fixed before any fit. The first case of every family is in-sample, which keeps the tiny-dispatch and 32-thread-group anchors in the fit.",
   "counters": [
-   "analytic"
+   "emulator+ops"
   ]
  }
 }

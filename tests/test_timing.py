@@ -38,8 +38,9 @@ def cases():
 
 
 @pytest.fixture(scope="module")
-def rows(cases, consts):
-    return tc.evaluate(cases, consts)
+def rows(consts):
+    # the stored constants are fitted to the emulator-measured counters (validation/data/calib-counters)
+    return tc.evaluate(tc.load_cases(counters_dir=tc.CALIB_COUNTERS), consts)
 
 
 def counters(threads=1024, groups=16, lines_read=0, lines_written=0, barriers=0, collectives=0, atomics=0, tg=(0, 0), **extra):
@@ -77,7 +78,7 @@ def test_the_model_reads_exactly_the_constants_the_file_has(consts):
 
 
 def test_stored_constants_are_what_the_fit_produces():
-    cases = tc.load_cases()
+    cases = tc.load_cases(counters_dir=tc.CALIB_COUNTERS)
     fitted, moved = tc.fit(cases, tc.initial_constants())
     stored = T.Constants.load()
     assert moved and set(moved) <= set(tc.FREE)
@@ -329,8 +330,10 @@ def test_the_fit_report_in_the_readme_is_current(cases, consts):
     text = README.read_text()
     assert tc.REPORT_BEGIN in text and tc.REPORT_END in text
     block = text[text.index(tc.REPORT_BEGIN): text.index(tc.REPORT_END) + len(tc.REPORT_END)]
+    cases = tc.load_cases(counters_dir=tc.CALIB_COUNTERS)
     rows = tc.evaluate(cases, consts)
-    want = tc.readme_block(rows, tc.summarize(rows), consts, tc.DEFAULT_RUNS, tc.naive_matvec(cases, consts), tc.leave_family_out(cases, consts))
+    want = tc.readme_block(rows, tc.summarize(rows), consts, tc.DEFAULT_RUNS, tc.naive_matvec(cases, consts), tc.leave_family_out(cases, consts),
+                           sorted({c.counters_source for c in cases}))
     assert block == want, "validation/README.md is stale: run python3 -m metalemu.timing fit --report validation/README.md"
     for r in rows:
         assert r["case"] in block
@@ -365,3 +368,38 @@ def test_emulator_counters_equal_the_analytic_ones_on_calib_jobs(tmp_path):
         for b, ab in a["buffers"].items():
             for k in ("lines_read", "lines_written"):
                 assert c.counters["buffers"][b][k] == ab[k], (c.name, b, k)
+
+
+# ----------------------------------------------------------------------------- measured counters and ops
+
+def test_predict_takes_ops_from_the_counters(consts):
+    k = counters(1024, 16, 64, 64, simd_accesses=32, simd_lines=32)
+    k["ops"] = {"fp32": 5000, "fp16": 0, "fma": 5000, "conv": 0, "int": 100, "transcendental": 0, "loads": 1, "stores": 1,
+                "per_thread": {"fp32": 4.9}}
+    a = T.predict(k, None, consts)
+    b = T.predict({kk: v for kk, v in k.items() if kk != "ops"}, {"fp32": 5000, "int": 100}, consts)
+    assert a.breakdown["alu"] is not None and a.breakdown["alu"] == pytest.approx(b.breakdown["alu"])
+    assert any("measured by the emulator" in x for x in a.assumptions)
+    assert T.ops_from_counters(k["ops"], 2) == {"fp32": 5000, "fp16": 0, "conv": 0, "int": 100, "transcendental": 0, "ilp": 2}
+
+
+def test_measured_coalescing_sets_the_stride_efficiency(consts):
+    cs = {c.name: c for c in tc.load_cases(counters_dir=tc.CALIB_COUNTERS)}
+    c = cs["calib_matvec_f32_3"]
+    assert c.counters_source == "emulator+ops"
+    w = c.counters["buffers"]["1"]
+    assert w["simd_lines"] == 32 * w["simd_accesses"] and c.counters["simd_table_overflows"] == 0
+    strip = json.loads(json.dumps(c.counters))
+    for b in strip["buffers"].values():
+        b.pop("simd_accesses"), b.pop("simd_lines")
+    assert T.predict(strip, c.ops, consts).total_us < 0.8 * T.predict(c.counters, c.ops, consts).total_us
+
+
+@pytest.mark.parametrize("job", ["calib_tiny", "calib_copy_f32_4mb", "calib_matvec_f32_1"])
+def test_predict_job_runs_the_emulator_and_matches_the_mac(job, capsys):
+    jobs = REPO / "validation" / "jobs" / "calib"
+    meas = REPO / "validation" / "data" / "metal-calib" / "metal.json"
+    assert T.main(["predict", "--job", str(jobs / f"{job}.json"), "--measured", str(meas), "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    m = out["job"]["measured_us"]
+    assert m and out["job"]["ops"] and abs(out["total_us"] / m - 1) < 0.10, (job, out["total_us"], m)

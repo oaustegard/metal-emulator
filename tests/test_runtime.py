@@ -210,15 +210,12 @@ def simd_ref(op, arg, xs):
     if op == 3: return np.full(w, np.multiply.reduce(xs, dtype=U32), U32)
     if op == 4: return np.cumsum(xs, dtype=U32)
     if op == 5: return (np.cumsum(xs, dtype=U32) - xs).astype(U32)
-    if op == 6: return _pick(xs, np.full(w, arg % 32))
-    if op == 7: return _pick(xs, l ^ (arg % 32))
+    if op == 6: return _pick(xs, np.full(w, arg))  # index >= 32: 0 (undefined in Metal)
+    if op == 7: return _pick(xs, l ^ arg)
     if op == 8:
-        src = np.where(arg > l, -1, l - arg)
-        return np.where(src < 0, xs, _pick(xs, src)).astype(U32)
+        return _pick(xs, np.where(arg > l, -1, l - arg))  # past the start: 0 + warning
     if op == 9:
-        src = l + arg
-        own = src >= 32
-        return np.where(own, xs, _pick(xs, np.where(own, 0, src))).astype(U32)
+        return _pick(xs, np.where(l + arg >= 32, -1, l + arg))  # past the end: 0 + warning
     if op == 10: return _pick(xs, (l - arg % 32) % 32)
     if op == 11: return _pick(xs, (l + arg) % 32)
     if op == 12: return _pick(xs, np.full(w, arg % 32))

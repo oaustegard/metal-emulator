@@ -41,8 +41,9 @@ def gen_header():
         "// proxies compute the address of the components from `this` (see swz in vec.h).",
         "#pragma once",
         "",
-        "namespace metal {",
+        "namespace msl {",
         "namespace detail {",
+        "using namespace ::metal;",
         "",
     ]
     for n in (2, 3, 4):
@@ -71,7 +72,7 @@ def gen_header():
         lines.append("};")
         lines.append("")
     lines.append("}  // namespace detail")
-    lines.append("}  // namespace metal")
+    lines.append("}  // namespace msl")
     lines.append("")
     return "\n".join(lines)
 

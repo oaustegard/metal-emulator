@@ -92,6 +92,7 @@ class Module:
     flags: list
     runtime_lib: Optional[str]         # None: not linked, symbols resolve at load time
     from_cache: bool = False
+    ops: bool = False                  # built with the operation-count pass (metalemu/opcount.py)
     warnings: list = field(default_factory=list)
 
     @property
@@ -202,7 +203,9 @@ def _cflags(flavour: str, defines: Optional[Mapping], include_dirs: Iterable, op
              "-fwrapv", "-fno-strict-aliasing", "-fno-math-errno",
              "-fno-color-diagnostics",
              # Metal compiles with fast math by default, which contracts a*b+c into fma
-             "-ffp-contract=fast"]
+             "-ffp-contract=fast",
+             # a large thread-local frame must hit the fiber stack guard page, not jump past it
+             "-fstack-clash-protection"]
     if platform.machine() in ("x86_64", "AMD64"):
         # half conversions and fma inline instead of libcalls. Not -march=native:
         # clang 18.1.3 crashes in codegen on half vector code with avx512fp16.
@@ -300,12 +303,42 @@ def _registered_names(clang: str, cpp: Path, flags: Sequence[str]) -> list:
     return names
 
 
+# The counts should describe the kernel's operations, not how this x86 compiler packed or reassociated
+# them: no vectorising, and no unrolling by a runtime trip count (an unrolled affine loop folds to fewer
+# multiplies). Loops with a small constant trip count still unroll fully, as on a GPU.
+OPS_IR_FLAGS = ["-mllvm", "-unroll-runtime=false", "-mllvm", "-unroll-allow-partial=false",
+                "-fno-vectorize", "-fno-slp-vectorize"]
+
+
+def _compile_ops(clang: str, flags: Sequence[str], cpp: Path, obj: Path, tmp: Path):
+    """C++ -> optimised IR -> instrumented IR -> object. Returns the CompletedProcess of the failing
+    step, or of the last one. Writes ``ops.json`` (static counts per counter) into ``tmp``."""
+    from . import opcount
+    ll = tmp / "module.ll"
+    r = subprocess.run([clang, *flags, *OPS_IR_FLAGS, "-S", "-emit-llvm", str(cpp), "-o", str(ll)], capture_output=True, text=True)
+    if r.returncode != 0:
+        return r
+    inst = opcount.instrument(ll.read_text())
+    ill = tmp / "module.ops.ll"
+    ill.write_text(inst.ll)
+    (tmp / "ops.json").write_text(json.dumps({"version": 1, "classes": list(opcount.CLASSES), "table": inst.table,
+                                              "functions": inst.functions, "blocks": inst.blocks}))
+    # sanitizer-coverage calls are already in the IR; passing the flag again would instrument twice
+    f2 = [f for f in flags if not f.startswith("-fsanitize")] + ["-Wno-unused-command-line-argument"]
+    return subprocess.run([clang, *f2, "-c", str(ill), "-o", str(obj)], capture_output=True, text=True)
+
+
 def compile(source, flavour: str = "checked", defines: Optional[Mapping] = None,
             include_dirs: Iterable = (), opt: str = "-O2", *, filename: Optional[str] = None,
             runtime_lib="auto", extra_flags: Sequence[str] = (),
-            cache: Optional[Path] = None) -> Module:
+            cache: Optional[Path] = None, ops: bool = False) -> Module:
     """Rewrite ``source`` (a path, MSL text, or a list of paths compiled as one
-    unit) and build a loadable module. Raises :class:`CompileError`."""
+    unit) and build a loadable module. Raises :class:`CompileError`.
+
+    ``ops=True`` builds through LLVM IR: clang emits the optimised IR, ``metalemu.opcount``
+    puts a counter increment in every basic block, and the instrumented IR is compiled to the
+    module. The counters are plain globals, so such a module must run on one worker (``host``
+    does that). The static per-block counts are written to ``ops.json`` next to ``module.so``."""
     include_dirs = [Path(d) for d in include_dirs]
     clang = _clang()
     rw = _rewrite_any(source, filename)
@@ -316,7 +349,7 @@ def compile(source, flavour: str = "checked", defines: Optional[Mapping] = None,
     lib = _runtime_lib(runtime_lib)
 
     h = hashlib.sha256()
-    for part in (rw.cpp, "\0".join(flags), _compiler_id(clang), lib or "unlinked",
+    for part in (rw.cpp, "\0".join(flags) + ("\0ops2 " + " ".join(OPS_IR_FLAGS) if ops else ""), _compiler_id(clang), lib or "unlinked",
                  _tree_hash(runtime_include_dir()), *(_tree_hash(d) for d in include_dirs)):
         h.update(part.encode("utf-8"))
         h.update(b"\x01")
@@ -329,7 +362,7 @@ def compile(source, flavour: str = "checked", defines: Optional[Mapping] = None,
         meta = json.loads((entry / "meta.json").read_text())
         return Module(path=so, kernels=rw.kernels, kernel_names=meta["kernel_names"],
                       cpp_path=entry / "module.cpp", key=key, flavour=flavour, flags=flags,
-                      runtime_lib=lib, from_cache=True)
+                      runtime_lib=lib, from_cache=True, ops=ops)
 
     root.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=f".{key}-", dir=root))
@@ -338,7 +371,10 @@ def compile(source, flavour: str = "checked", defines: Optional[Mapping] = None,
         obj = tmp / "module.o"
         out = tmp / "module.so"
         cpp.write_text(rw.cpp, encoding="utf-8")
-        r = subprocess.run([clang, *flags, "-c", str(cpp), "-o", str(obj)], capture_output=True, text=True)
+        if ops:
+            r = _compile_ops(clang, flags, cpp, obj, tmp)
+        else:
+            r = subprocess.run([clang, *flags, "-c", str(cpp), "-o", str(obj)], capture_output=True, text=True)
         diags = _parse_diagnostics(r.stderr)
         if r.returncode != 0:
             shown = r.stderr if len(r.stderr) < 12000 else r.stderr[:12000] + "\n... (truncated)"
@@ -367,7 +403,7 @@ def compile(source, flavour: str = "checked", defines: Optional[Mapping] = None,
                 raise
             shutil.rmtree(tmp, ignore_errors=True)
         return Module(path=so, kernels=rw.kernels, kernel_names=names, cpp_path=entry / "module.cpp",
-                      key=key, flavour=flavour, flags=flags, runtime_lib=lib, from_cache=False,
+                      key=key, flavour=flavour, flags=flags, runtime_lib=lib, from_cache=False, ops=ops,
                       warnings=[d for d in diags if d.severity == "warning"])
     except CompileError as e:
         # keep the failing C++ for inspection; nothing is cached for a failed build

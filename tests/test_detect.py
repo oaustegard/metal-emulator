@@ -208,6 +208,11 @@ def test_report_matches_schema(run, scenario):
     check_schema(report)
 
 
+def _plain(b):
+    """a buffer counter without the coalescing keys (tests/test_counters.py covers those)"""
+    return {k: v for k, v in b.items() if not k.startswith("simd_")}
+
+
 def test_report_envelope_merges_scheduler_counters(run):
     r = ok_run(run, "inbounds")
     assert r.report["kernel"] == "inbounds"
@@ -313,7 +318,7 @@ def test_atomic_accesses_are_never_races_but_bounds_still_apply(run):
     assert [d["kind"] for d in r.diags] == ["oob"]
     assert r.diags[0]["offset"] == 4096 and r.diags[0]["buffer"] == 0
     # ignored by the counters too: only the one plain threadgroup read (thread 41) counts
-    assert r.counters["buffers"]["0"] == {"read": 0, "write": 0, "lines_read": 0, "lines_written": 0}
+    assert _plain(r.counters["buffers"]["0"]) == {"read": 0, "write": 0, "lines_read": 0, "lines_written": 0}
     assert r.counters["tg_bytes"] == {"read": 4, "write": 0}
 
 
@@ -463,7 +468,7 @@ def test_workers_in_parallel_are_merged(run):
         assert d["offset"] == 0 and 31 in d["threadgroups"]
         assert {r.where(d), r.where(d, "other")} == {"ld_f2", "st_f3"}
     assert r.counters["threads"] == 2048 and r.counters["threadgroups"] == 32  # the scheduler's own
-    assert r.counters["buffers"]["0"] == {"read": 8192, "write": 8196, "lines_read": 1, "lines_written": 65}
+    assert _plain(r.counters["buffers"]["0"]) == {"read": 8192, "write": 8196, "lines_read": 1, "lines_written": 65}
     assert r.counters["tg_bytes"] == {"read": 8192, "write": 8192}
 
 
@@ -483,9 +488,9 @@ def test_cache_line_counters_are_exact_on_a_strided_pattern(run):
     r = ok_run(run, "lines")
     b = r.counters["buffers"]
     # buffer 0: 32 reads of 4 bytes at stride 128 (32 lines); 32 writes of 4 bytes at stride 32 (8 lines)
-    assert b["0"] == {"read": 128, "write": 128, "lines_read": 32, "lines_written": 8}
+    assert _plain(b["0"]) == {"read": 128, "write": 128, "lines_read": 32, "lines_written": 8}
     # buffer 1: 32 reads of 4 bytes in one line, a 16-byte read in it, a 16-byte read across lines 0/1
-    assert b["1"] == {"read": 160, "write": 0, "lines_read": 2, "lines_written": 0}
+    assert _plain(b["1"]) == {"read": 160, "write": 0, "lines_read": 2, "lines_written": 0}
     assert r.counters["tg_bytes"] == {"read": 12, "write": 8}
     assert r.counters["threads"] == 64  # the scheduler's counters are kept next to ours
 

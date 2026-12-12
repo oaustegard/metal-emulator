@@ -31,10 +31,17 @@
 namespace metal {
 
 template <class T, int N> struct vec;
-template <class T, int... I> struct swz;
 template <class T, int N> struct packed_vec;
+// Reserved-looking name on purpose: ADL anchor, so operators declared in `metal` are found for
+// swizzle proxies (which live in msl::detail, out of sight of `using namespace metal`).
+struct __msl_adl_anchor {};
 
+}  // namespace metal
+namespace msl {
 namespace detail {
+using namespace ::metal;
+
+template <class T, int... I> struct swz;
 
 struct native_tag {};
 template <class T> inline constexpr bool is_bool_t = std::is_same<T, bool>::value;
@@ -54,12 +61,17 @@ template <class V> inline void nat_store(V& x, typename V::native_t n) {
 template <class T, int N> struct vec_data;
 
 }  // namespace detail
+}  // namespace msl
+namespace metal {
 }  // namespace metal
 
 #include "vec_gen.h"
 
 namespace metal {
+}  // namespace metal
+namespace msl {
 namespace detail {
+using namespace ::metal;
 
 // ---- traits: what is a vector-like operand ----------------------------------------
 template <class X> struct vtr {
@@ -255,61 +267,63 @@ template <class T, int N, class... A> inline ext_t<T, N> build(const A&... a) {
 }
 
 }  // namespace detail
+}  // namespace msl
+namespace metal {
 
 // ---- vec<T, N> ---------------------------------------------------------------------------
-template <class T, int N> struct vec : detail::vec_data<T, N> {
+template <class T, int N> struct vec : ::msl::detail::vec_data<T, N> {
     static_assert(N >= 2 && N <= 4, "MSL vectors have 2, 3 or 4 components");
-    static_assert(detail::is_arith<T> && sizeof(T) <= 8, "unsupported vector element type");
-    using base = detail::vec_data<T, N>;
+    static_assert(::msl::detail::is_arith<T> && sizeof(T) <= 8, "unsupported vector element type");
+    using base = ::msl::detail::vec_data<T, N>;
     using native_t = typename base::native_t;
     using elem = T;
     using value_type = T;
     static constexpr int count = N;
 
     vec() : base(native_t{}) {}
-    vec(const vec& o) : base(detail::nat(o)) {}
+    vec(const vec& o) : base(::msl::detail::nat(o)) {}
     vec& operator=(const vec& o) {
-        detail::nat_store(*this, detail::nat(o));
+        ::msl::detail::nat_store(*this, ::msl::detail::nat(o));
         return *this;
     }
-    vec(detail::native_tag, native_t n) : base(n) {}
+    vec(::msl::detail::native_tag, native_t n) : base(n) {}
 
     // splat: float4(1.0f), float4 v = 0;
-    template <class S, detail::enable_if_t<detail::is_arith<S>, int> = 0>
-    vec(S s) : base(detail::splat<T, N>(detail::cvt<T>(s))) {}
+    template <class S, ::msl::detail::enable_if_t<::msl::detail::is_arith<S>, int> = 0>
+    vec(S s) : base(::msl::detail::splat<T, N>(::msl::detail::cvt<T>(s))) {}
 
     // from a swizzle or packed vector with the same element type: implicit
-    template <class A, detail::enable_if_t<detail::is_vecish<A> && detail::vn<A> == N &&
-                                               detail::is_same_v<detail::velem<A>, T> &&
-                                               !detail::is_same_v<detail::remove_cvref_t<A>, vec>,
+    template <class A, ::msl::detail::enable_if_t<::msl::detail::is_vecish<A> && ::msl::detail::vn<A> == N &&
+                                               ::msl::detail::is_same_v<::msl::detail::velem<A>, T> &&
+                                               !::msl::detail::is_same_v<::msl::detail::remove_cvref_t<A>, vec>,
                                            int> = 0>
-    vec(const A& a) : base(detail::nat(detail::as_vec(a))) {}
+    vec(const A& a) : base(::msl::detail::nat(::msl::detail::as_vec(a))) {}
 
     // from a vector of another element type, element-wise: float4(half4_value). Explicit,
     // like MSL, except between floating-point types (half/float/bfloat), where mixed
     // precision code is common and the conversion is exact or rounds to nearest.
-    template <class A, detail::enable_if_t<detail::is_vecish<A> && detail::vn<A> == N &&
-                                               !detail::is_same_v<detail::velem<A>, T> &&
-                                               (!detail::is_fp<T> || !detail::is_fp<detail::velem<A>>),
+    template <class A, ::msl::detail::enable_if_t<::msl::detail::is_vecish<A> && ::msl::detail::vn<A> == N &&
+                                               !::msl::detail::is_same_v<::msl::detail::velem<A>, T> &&
+                                               (!::msl::detail::is_fp<T> || !::msl::detail::is_fp<::msl::detail::velem<A>>),
                                            int> = 0>
-    explicit vec(const A& a) : base(detail::nat(detail::vec_cast<T>(detail::as_vec(a)))) {}
-    template <class A, detail::enable_if_t<detail::is_vecish<A> && detail::vn<A> == N &&
-                                               !detail::is_same_v<detail::velem<A>, T> &&
-                                               detail::is_fp<T> && detail::is_fp<detail::velem<A>>,
+    explicit vec(const A& a) : base(::msl::detail::nat(::msl::detail::vec_cast<T>(::msl::detail::as_vec(a)))) {}
+    template <class A, ::msl::detail::enable_if_t<::msl::detail::is_vecish<A> && ::msl::detail::vn<A> == N &&
+                                               !::msl::detail::is_same_v<::msl::detail::velem<A>, T> &&
+                                               ::msl::detail::is_fp<T> && ::msl::detail::is_fp<::msl::detail::velem<A>>,
                                            int> = 0>
-    vec(const A& a) : base(detail::nat(detail::vec_cast<T>(detail::as_vec(a)))) {}
+    vec(const A& a) : base(::msl::detail::nat(::msl::detail::vec_cast<T>(::msl::detail::as_vec(a)))) {}
 
     // any mix of scalars and vectors whose components add up to N
     template <class A0, class A1, class... R,
-              detail::enable_if_t<detail::total_comps<A0, A1, R...> == N, int> = 0>
-    vec(const A0& a0, const A1& a1, const R&... r) : base(detail::build<T, N>(a0, a1, r...)) {}
+              ::msl::detail::enable_if_t<::msl::detail::total_comps<A0, A1, R...> == N, int> = 0>
+    vec(const A0& a0, const A1& a1, const R&... r) : base(::msl::detail::build<T, N>(a0, a1, r...)) {}
 
     T& operator[](int i) { return reinterpret_cast<T*>(this)[i]; }
     const T& operator[](int i) const { return reinterpret_cast<const T*>(this)[i]; }
 
     // compound assignment: the result of the plain operator converts back to vec
 #define MSL_VEC_COMPOUND(ASSIGN, OP, RES)                                \
-    template <class B, class R = detail::RES<vec, B>>                    \
+    template <class B, class R = ::msl::detail::RES<vec, B>>                    \
     vec& operator ASSIGN(const B& b) {                                   \
         *this = vec(*this OP b);                                         \
         return *this;                                                    \
@@ -327,11 +341,11 @@ template <class T, int N> struct vec : detail::vec_data<T, N> {
 #undef MSL_VEC_COMPOUND
 
     vec& operator++() {
-        detail::nat_store(*this, detail::nat(*this) + (detail::storage_t<T>)1);
+        ::msl::detail::nat_store(*this, ::msl::detail::nat(*this) + (::msl::detail::storage_t<T>)1);
         return *this;
     }
     vec& operator--() {
-        detail::nat_store(*this, detail::nat(*this) - (detail::storage_t<T>)1);
+        ::msl::detail::nat_store(*this, ::msl::detail::nat(*this) - (::msl::detail::storage_t<T>)1);
         return *this;
     }
     vec operator++(int) {
@@ -350,7 +364,11 @@ template <class T, int N> struct vec : detail::vec_data<T, N> {
 // An empty object living at the address of the vector's components. Kept as small as
 // possible (it is instantiated once per element type and swizzle, ~340 times): the
 // reading and compound-assignment helpers are free functions.
-template <class T, int... I> struct swz {
+}  // namespace metal
+namespace msl {
+namespace detail {
+using namespace ::metal;
+template <class T, int... I> struct swz : ::metal::__msl_adl_anchor {
     static constexpr int count = (int)sizeof...(I);
     static_assert(count >= 2 && count <= 4, "swizzles have 2 to 4 components");
     using vec_t = vec<T, count>;
@@ -362,7 +380,6 @@ template <class T, int... I> struct swz {
     swz& operator=(const swz& o);
 };
 
-namespace detail {
 template <class T, int... I> inline const T* swz_ptr(const swz<T, I...>& s) {
     return reinterpret_cast<const T*>(&s);
 }
@@ -372,24 +389,24 @@ template <class T, int... I> inline vec<T, (int)sizeof...(I)> swz_load(const swz
     const T* q = swz_ptr(s);
     return V(native_tag{}, typename V::native_t{(storage_t<T>)q[I]...});
 }
-}  // namespace detail
 
 template <class T, int... I> inline swz<T, I...>& swz<T, I...>::operator=(const vec_t& r) {
-    static_assert(detail::distinct<I...>, "a swizzle with a repeated component cannot be assigned to");
-    T* q = detail::swz_ptr(*this);
+    static_assert(distinct<I...>, "a swizzle with a repeated component cannot be assigned to");
+    const vec_t tmp(r);  // r may alias the vector this proxy writes into (`a.yx = a`)
+    T* q = swz_ptr(*this);
     int k = 0;
-    ((q[I] = r[k++]), ...);
+    ((q[I] = tmp[k++]), ...);
     return *this;
 }
 template <class T, int... I> inline swz<T, I...>& swz<T, I...>::operator=(const swz& o) {
-    return *this = detail::swz_load(o);
+    return *this = swz_load(o);
 }
 
 #define MSL_SWZ_COMPOUND(ASSIGN, OP, RES)                                                          \
-    template <class S, class B, detail::enable_if_t<detail::is_swz_v<S>, int> = 0,                \
-              class R = detail::RES<S, B>>                                                         \
+    template <class S, class B, ::msl::detail::enable_if_t<::msl::detail::is_swz_v<S>, int> = 0,                \
+              class R = ::msl::detail::RES<S, B>>                                                         \
     inline S& operator ASSIGN(S& s, const B& b) {                                                  \
-        return s = typename S::vec_t(detail::swz_load(s) OP b);                                    \
+        return s = typename S::vec_t(::msl::detail::swz_load(s) OP b);                                    \
     }
 MSL_SWZ_COMPOUND(+=, +, arith_res_t)
 MSL_SWZ_COMPOUND(-=, -, arith_res_t)
@@ -402,6 +419,9 @@ MSL_SWZ_COMPOUND(^=, ^, bitwise_res_t)
 MSL_SWZ_COMPOUND(<<=, <<, shift_res_t)
 MSL_SWZ_COMPOUND(>>=, >>, shift_res_t)
 #undef MSL_SWZ_COMPOUND
+}  // namespace detail
+}  // namespace msl
+namespace metal {
 
 // ---- packed vectors: element alignment, no padding ---------------------------------------------
 #define MSL_PACKED_COMMON(N)                                                                    \
@@ -414,9 +434,9 @@ MSL_SWZ_COMPOUND(>>=, >>, shift_res_t)
         return *this;                                                                            \
     }                                                                                            \
     vec<T, N> load() const {                                                                     \
-        detail::storage_t<T> t[N];                                                               \
-        for (int i = 0; i < N; ++i) t[i] = (detail::storage_t<T>)d_[i];                          \
-        return vec<T, N>(detail::native_tag{}, detail::pack<T, N>(t));                           \
+        ::msl::detail::storage_t<T> t[N];                                                               \
+        for (int i = 0; i < N; ++i) t[i] = (::msl::detail::storage_t<T>)d_[i];                          \
+        return vec<T, N>(::msl::detail::native_tag{}, ::msl::detail::pack<T, N>(t));                           \
     }                                                                                            \
     void store(const vec<T, N>& v) {                                                             \
         for (int i = 0; i < N; ++i) d_[i] = v[i];                                                \
@@ -454,9 +474,9 @@ template <class T> struct packed_vec<T, 4> {
 // OP is the MSL operator, NATIVE the operator applied to the ext_vectors (&& and ||
 // on bool vectors are bitwise and/or on their 0/1 lanes).
 #define MSL_ARITH_OP(OP, NATIVE, RES)                                                          \
-    template <class A, class B, class R = detail::RES<A, B>>                                   \
+    template <class A, class B, class R = ::msl::detail::RES<A, B>>                                   \
     inline R operator OP(const A& a, const B& b) {                                             \
-        return R(detail::native_tag{}, detail::to_native<R>(a) NATIVE detail::to_native<R>(b)); \
+        return R(::msl::detail::native_tag{}, ::msl::detail::to_native<R>(a) NATIVE ::msl::detail::to_native<R>(b)); \
     }
 MSL_ARITH_OP(+, +, arith_res_t)
 MSL_ARITH_OP(-, -, arith_res_t)
@@ -471,19 +491,19 @@ MSL_ARITH_OP(||, |, logical_res_t)
 #undef MSL_ARITH_OP
 
 #define MSL_SHIFT_OP(OP)                                                                   \
-    template <class A, class B, class R = detail::shift_res_t<A, B>>                       \
+    template <class A, class B, class R = ::msl::detail::shift_res_t<A, B>>                       \
     inline R operator OP(const A& a, const B& b) {                                         \
-        return R(detail::native_tag{}, detail::to_native<R>(a) OP detail::to_native<R>(b)); \
+        return R(::msl::detail::native_tag{}, ::msl::detail::to_native<R>(a) OP ::msl::detail::to_native<R>(b)); \
     }
 MSL_SHIFT_OP(<<)
 MSL_SHIFT_OP(>>)
 #undef MSL_SHIFT_OP
 
 #define MSL_CMP_OP(OP)                                                                     \
-    template <class A, class B, class R = detail::cmp_res_t<A, B>>                         \
+    template <class A, class B, class R = ::msl::detail::cmp_res_t<A, B>>                         \
     inline vec<bool, R::count> operator OP(const A& a, const B& b) {                       \
-        return vec<bool, R::count>(detail::native_tag{},                                   \
-            detail::mask_to_bool<R::count>(detail::to_native<R>(a) OP detail::to_native<R>(b))); \
+        return vec<bool, R::count>(::msl::detail::native_tag{},                                   \
+            ::msl::detail::mask_to_bool<R::count>(::msl::detail::to_native<R>(a) OP ::msl::detail::to_native<R>(b))); \
     }
 MSL_CMP_OP(==)
 MSL_CMP_OP(!=)
@@ -494,23 +514,23 @@ MSL_CMP_OP(>=)
 #undef MSL_CMP_OP
 
 // unary
-template <class A, detail::enable_if_t<detail::is_vecish<A> && !detail::is_bool_t<detail::velem<A>>, int> = 0>
-inline vec<detail::velem<A>, detail::vn<A>> operator-(const A& a) {
-    using R = vec<detail::velem<A>, detail::vn<A>>;
-    return R(detail::native_tag{}, -detail::nat(detail::as_vec(a)));
+template <class A, ::msl::detail::enable_if_t<::msl::detail::is_vecish<A> && !::msl::detail::is_bool_t<::msl::detail::velem<A>>, int> = 0>
+inline vec<::msl::detail::velem<A>, ::msl::detail::vn<A>> operator-(const A& a) {
+    using R = vec<::msl::detail::velem<A>, ::msl::detail::vn<A>>;
+    return R(::msl::detail::native_tag{}, -::msl::detail::nat(::msl::detail::as_vec(a)));
 }
-template <class A, detail::enable_if_t<detail::is_vecish<A> && !detail::is_bool_t<detail::velem<A>>, int> = 0>
-inline vec<detail::velem<A>, detail::vn<A>> operator+(const A& a) {
-    return detail::as_vec(a);
+template <class A, ::msl::detail::enable_if_t<::msl::detail::is_vecish<A> && !::msl::detail::is_bool_t<::msl::detail::velem<A>>, int> = 0>
+inline vec<::msl::detail::velem<A>, ::msl::detail::vn<A>> operator+(const A& a) {
+    return ::msl::detail::as_vec(a);
 }
-template <class A, detail::enable_if_t<detail::is_vecish<A> && detail::is_int<detail::velem<A>>, int> = 0>
-inline vec<detail::velem<A>, detail::vn<A>> operator~(const A& a) {
-    using R = vec<detail::velem<A>, detail::vn<A>>;
-    return R(detail::native_tag{}, ~detail::nat(detail::as_vec(a)));
+template <class A, ::msl::detail::enable_if_t<::msl::detail::is_vecish<A> && ::msl::detail::is_int<::msl::detail::velem<A>>, int> = 0>
+inline vec<::msl::detail::velem<A>, ::msl::detail::vn<A>> operator~(const A& a) {
+    using R = vec<::msl::detail::velem<A>, ::msl::detail::vn<A>>;
+    return R(::msl::detail::native_tag{}, ~::msl::detail::nat(::msl::detail::as_vec(a)));
 }
-template <class A, detail::enable_if_t<detail::is_vecish<A> && detail::is_bool_t<detail::velem<A>>, int> = 0>
-inline vec<bool, detail::vn<A>> operator!(const A& a) {
-    return vec<bool, detail::vn<A>>(detail::native_tag{}, detail::nat(detail::as_vec(a)) ^ (unsigned char)1);
+template <class A, ::msl::detail::enable_if_t<::msl::detail::is_vecish<A> && ::msl::detail::is_bool_t<::msl::detail::velem<A>>, int> = 0>
+inline vec<bool, ::msl::detail::vn<A>> operator!(const A& a) {
+    return vec<bool, ::msl::detail::vn<A>>(::msl::detail::native_tag{}, ::msl::detail::nat(::msl::detail::as_vec(a)) ^ (unsigned char)1);
 }
 
 // ---- vector type names ------------------------------------------------------------------------------
@@ -538,8 +558,8 @@ MSL_VEC_TYPES(bool, bool)
 // ---- as_type -------------------------------------------------------------------------------------------
 // Bit cast between types of the same size (MSL: also float3 <-> float4, whose sizes match).
 template <class To, class From> inline To as_type(const From& f) {
-    if constexpr (detail::is_swz_v<From>) {
-        return as_type<To>(detail::swz_load(f));
+    if constexpr (::msl::detail::is_swz_v<From>) {
+        return as_type<To>(::msl::detail::swz_load(f));
     } else {
         static_assert(sizeof(To) == sizeof(From), "as_type: source and destination sizes differ");
         To r;
@@ -557,14 +577,14 @@ namespace msl {
 // first components. Emitted by the rewriter in kernel thunks.
 template <class T> inline T builtin_as(rt::Builtin b) {
     const uint32_t* p = rt::builtin_ptr(b);
-    if constexpr (metal::detail::is_vecish<T>) {
-        using E = metal::detail::velem<T>;
-        constexpr int n = metal::detail::vn<T>;
+    if constexpr (detail::is_vecish<T>) {
+        using E = detail::velem<T>;
+        constexpr int n = detail::vn<T>;
         if constexpr (n == 2) return T((E)p[0], (E)p[1]);
         else if constexpr (n == 3) return T((E)p[0], (E)p[1], (E)p[2]);
         else return T((E)p[0], (E)p[1], (E)p[2], (E)p[3]);
     } else {
-        static_assert(metal::detail::is_arith<T>, "builtin_as: scalar or vector type expected");
+        static_assert(detail::is_arith<T>, "builtin_as: scalar or vector type expected");
         return (T)p[0];
     }
 }

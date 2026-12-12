@@ -16,17 +16,22 @@ namespace metal {
 
 template <class T, int C, int R> struct matrix;
 
+}  // namespace metal
+namespace msl {
 namespace detail {
+using namespace ::metal;
 template <class X> inline constexpr bool is_matrix_v = false;
 template <class T, int C, int R> inline constexpr bool is_matrix_v<matrix<T, C, R>> = true;
 
 template <class T, int R, class A> inline constexpr bool is_col =
     is_vecish<A> && vn<A> == R && is_same_v<velem<A>, T>;
 }  // namespace detail
+}  // namespace msl
+namespace metal {
 
 template <class T, int C, int R> struct matrix {
     static_assert(C >= 2 && C <= 4 && R >= 2 && R <= 4, "MSL matrices have 2 to 4 columns and rows");
-    static_assert(detail::is_fp<T>, "matrix element type must be floating point");
+    static_assert(::msl::detail::is_fp<T>, "matrix element type must be floating point");
     using col_t = vec<T, R>;
     using elem = T;
     static constexpr int columns = C;
@@ -37,26 +42,26 @@ template <class T, int C, int R> struct matrix {
     matrix() = default;
 
     // diagonal matrix: float3x3(1.0f) is the identity
-    template <class S, detail::enable_if_t<detail::is_arith<S>, int> = 0>
+    template <class S, ::msl::detail::enable_if_t<::msl::detail::is_arith<S>, int> = 0>
     explicit matrix(S s) {
         for (int j = 0; j < C; ++j)
-            for (int i = 0; i < R; ++i) cols[j][i] = (i == j) ? detail::cvt<T>(s) : T(0);
+            for (int i = 0; i < R; ++i) cols[j][i] = (i == j) ? ::msl::detail::cvt<T>(s) : T(0);
     }
     // C column vectors
-    template <class... A, detail::enable_if_t<(sizeof...(A) == C) && (detail::is_col<T, R, A> && ...), int> = 0>
+    template <class... A, ::msl::detail::enable_if_t<(sizeof...(A) == C) && (::msl::detail::is_col<T, R, A> && ...), int> = 0>
     matrix(const A&... a) {
         int j = 0;
         ((cols[j++] = col_t(a)), ...);
     }
     // C * R scalars, column-major
-    template <class... A, detail::enable_if_t<(sizeof...(A) == C * R) && (sizeof...(A) > 1) && (detail::is_sc<A> && ...), int> = 0>
+    template <class... A, ::msl::detail::enable_if_t<(sizeof...(A) == C * R) && (sizeof...(A) > 1) && (::msl::detail::is_sc<A> && ...), int> = 0>
     matrix(const A&... a) {
-        const T t[] = {detail::cvt<T>(a)...};
+        const T t[] = {::msl::detail::cvt<T>(a)...};
         for (int j = 0; j < C; ++j)
             for (int i = 0; i < R; ++i) cols[j][i] = t[j * R + i];
     }
     // another element type
-    template <class U, detail::enable_if_t<!detail::is_same_v<U, T>, int> = 0>
+    template <class U, ::msl::detail::enable_if_t<!::msl::detail::is_same_v<U, T>, int> = 0>
     explicit matrix(const matrix<U, C, R>& o) {
         for (int j = 0; j < C; ++j) cols[j] = col_t(o.cols[j]);
     }
@@ -75,23 +80,23 @@ MSL_MATRIX_TYPES(half, half)
 
 // matrix * vector: the vector has C components, the result R
 template <class T, int C, int R, class V,
-          detail::enable_if_t<detail::is_vecish<V> && detail::vn<V> == C && detail::is_same_v<detail::velem<V>, T>, int> = 0>
+          ::msl::detail::enable_if_t<::msl::detail::is_vecish<V> && ::msl::detail::vn<V> == C && ::msl::detail::is_same_v<::msl::detail::velem<V>, T>, int> = 0>
 inline vec<T, R> operator*(const matrix<T, C, R>& m, const V& v) {
-    const auto& x = detail::as_vec(v);
+    const auto& x = ::msl::detail::as_vec(v);
     vec<T, R> r = m.cols[0] * x[0];
     for (int j = 1; j < C; ++j) r = r + m.cols[j] * x[j];
     return r;
 }
 // vector * matrix: the vector has R components, the result C; component j is dot(v, column j)
 template <class T, int C, int R, class V,
-          detail::enable_if_t<detail::is_vecish<V> && detail::vn<V> == R && detail::is_same_v<detail::velem<V>, T>, int> = 0>
+          ::msl::detail::enable_if_t<::msl::detail::is_vecish<V> && ::msl::detail::vn<V> == R && ::msl::detail::is_same_v<::msl::detail::velem<V>, T>, int> = 0>
 inline vec<T, C> operator*(const V& v, const matrix<T, C, R>& m) {
     vec<T, C> r;
     for (int j = 0; j < C; ++j) r[j] = dot(v, m.cols[j]);
     return r;
 }
 // (C1 x R1) * (C2 x R2) needs C1 == R2 and gives C2 x R1
-template <class T, int C1, int R1, int C2, int R2, detail::enable_if_t<C1 == R2, int> = 0>
+template <class T, int C1, int R1, int C2, int R2, ::msl::detail::enable_if_t<C1 == R2, int> = 0>
 inline matrix<T, C2, R1> operator*(const matrix<T, C1, R1>& a, const matrix<T, C2, R2>& b) {
     matrix<T, C2, R1> r;
     for (int j = 0; j < C2; ++j) r.cols[j] = a * b.cols[j];
@@ -112,20 +117,20 @@ template <class T, int C, int R> inline matrix<T, C, R> operator-(const matrix<T
     for (int j = 0; j < C; ++j) r.cols[j] = -a.cols[j];
     return r;
 }
-template <class T, int C, int R, class S, detail::enable_if_t<detail::is_sc<S>, int> = 0>
+template <class T, int C, int R, class S, ::msl::detail::enable_if_t<::msl::detail::is_sc<S>, int> = 0>
 inline matrix<T, C, R> operator*(const matrix<T, C, R>& a, const S& s) {
     matrix<T, C, R> r;
-    for (int j = 0; j < C; ++j) r.cols[j] = a.cols[j] * detail::cvt<T>(s);
+    for (int j = 0; j < C; ++j) r.cols[j] = a.cols[j] * ::msl::detail::cvt<T>(s);
     return r;
 }
-template <class T, int C, int R, class S, detail::enable_if_t<detail::is_sc<S>, int> = 0>
+template <class T, int C, int R, class S, ::msl::detail::enable_if_t<::msl::detail::is_sc<S>, int> = 0>
 inline matrix<T, C, R> operator*(const S& s, const matrix<T, C, R>& a) {
     return a * s;
 }
-template <class T, int C, int R, class S, detail::enable_if_t<detail::is_sc<S>, int> = 0>
+template <class T, int C, int R, class S, ::msl::detail::enable_if_t<::msl::detail::is_sc<S>, int> = 0>
 inline matrix<T, C, R> operator/(const matrix<T, C, R>& a, const S& s) {
     matrix<T, C, R> r;
-    for (int j = 0; j < C; ++j) r.cols[j] = a.cols[j] / detail::cvt<T>(s);
+    for (int j = 0; j < C; ++j) r.cols[j] = a.cols[j] / ::msl::detail::cvt<T>(s);
     return r;
 }
 template <class T, int C, int R> inline matrix<T, C, R>& operator+=(matrix<T, C, R>& a, const matrix<T, C, R>& b) {
@@ -134,7 +139,7 @@ template <class T, int C, int R> inline matrix<T, C, R>& operator+=(matrix<T, C,
 template <class T, int C, int R> inline matrix<T, C, R>& operator-=(matrix<T, C, R>& a, const matrix<T, C, R>& b) {
     return a = a - b;
 }
-template <class T, int C, int R, class S, detail::enable_if_t<detail::is_sc<S>, int> = 0>
+template <class T, int C, int R, class S, ::msl::detail::enable_if_t<::msl::detail::is_sc<S>, int> = 0>
 inline matrix<T, C, R>& operator*=(matrix<T, C, R>& a, const S& s) {
     return a = a * s;
 }

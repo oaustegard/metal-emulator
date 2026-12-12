@@ -8,11 +8,11 @@ using namespace metal;
 struct Idx { int i[4]; };
 
 template <class T> T fresh(int k) {
-    if constexpr (metal::detail::is_bool_t<T>) return (k & 1) == 0;
+    if constexpr (msl::detail::is_bool_t<T>) return (k & 1) == 0;
     else return (T)(100 + 3 * k);
 }
 template <class T> T basev(int k) {
-    if constexpr (metal::detail::is_bool_t<T>) return k == 0 || k == 3;
+    if constexpr (msl::detail::is_bool_t<T>) return k == 0 || k == 3;
     else return (T)(10 * (k + 1));
 }
 
@@ -47,7 +47,7 @@ void check_swz(const char* name, Idx idx, G get) {
             ok = ok && mt::same<T>(w[c], want);
         }
         mt::report(ok, name, __FILE__, __LINE__);
-        if constexpr (!metal::detail::is_bool_t<T>) {
+        if constexpr (!msl::detail::is_bool_t<T>) {
             // compound assignment with a vector and with a scalar
             vec<T, N> u = v;
             get(u) += nv;

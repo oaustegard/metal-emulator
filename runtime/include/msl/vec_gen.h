@@ -5,8 +5,9 @@
 // proxies compute the address of the components from `this` (see swz in vec.h).
 #pragma once
 
-namespace metal {
+namespace msl {
 namespace detail {
+using namespace ::metal;
 
 template <class T> struct vec_data<T, 2> {
     using native_t = ext_t<T, 2>;
@@ -1008,4 +1009,4 @@ template <class T> struct vec_data<T, 4> {
 };
 
 }  // namespace detail
-}  // namespace metal
+}  // namespace msl
