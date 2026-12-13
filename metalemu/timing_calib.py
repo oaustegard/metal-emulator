@@ -507,6 +507,20 @@ def format_summary(s: dict) -> str:
                       f"max {s['run_to_run_max'] * 100:.1f}%"])
 
 
+def _run_label(r) -> str:
+    """A Mac run by its results directory (``results.json`` files all share a name); other files by file name."""
+    r = Path(r)
+    return r.parent.name if r.name == "results.json" else r.name
+
+
+def _outlier_note(rows: list[dict]) -> str:
+    ins = [r for r in rows if r["split"] == "fit"]
+    w = max(ins, key=lambda r: abs(r["err"]))
+    return (f"The largest in-sample error is `{w['case']}` ({w['err'] * 100:+.0f}%), the outlier of the fit"
+            + ("; it runs the smallest grid of its sweep (2^5 threads). " if w["family"] == "sweep_alu" and w["case"].endswith("t05") else ". ")
+            + "No cause is identified.")
+
+
 def readme_block(rows: list[dict], s: dict, consts: T.Constants, runs, naive: dict, lofo: list[dict] | None = None,
                  sources=("analytic",)) -> str:
     """The generated section of validation/README.md. ``sources``: the counters_source values of the cases."""
@@ -517,12 +531,18 @@ def readme_block(rows: list[dict], s: dict, consts: T.Constants, runs, naive: di
         how = "Counters are analytic (`metalemu.timing_calib.analytic`); `--counters DIR` fits emulator-run counters instead."
     else:
         how = f"Counters come from {', '.join(sorted(sources))}."
-    lines = [REPORT_BEGIN, "", f"Runs fitted against: {', '.join(Path(r).name for r in runs)} (calib and sweep jobs, M5 Max, macOS 27.2.1). "
-             f"{len(rows)} cases: {s['in_sample']['n']} in-sample, {s['held_out']['n']} held out. {how}", "",
-             f"Hold-out rule: {HOLDOUT_RULE}", "", "```", format_table(rows), "```", "", "```", format_summary(s), "```", "",
+    lines = [REPORT_BEGIN, "", f"Runs fitted against (directories under `validation/results/`): {', '.join(_run_label(r) for r in runs)} "
+             f"(calib and sweep jobs, M5 Max, macOS 27.2.1). The constants are fitted on all of these runs together, and the `measured us` "
+             f"column is the mean of the median GPU times of the runs. "
+             f"{len(rows)} cases: {s['in_sample']['n']} in-sample, {s['held_out']['n']} held out. The jobs without a timing case are the "
+             f"two `calib_fill` jobs, which only check outputs. {how}", "",
+             f"Hold-out rule: {HOLDOUT_RULE}", "", "```", format_table(rows), "```", "", "```", format_summary(s), "```", "", _outlier_note(rows), "",
              *(["Leave-one-family-out (fit on every other family, predict this one; the family's own constants are never seen):", "",
-                "```", format_lofo(lofo), "```", ""] if lofo else []),
-             f"Naive roofline for the f32 matvec at 1 column (unique bytes / {consts['bw_dram_gbs']:.0f} GB/s): "
+                "```", format_lofo(lofo), "```", "",
+                "In the last column, a fit that leaves a family out sets the constants only that family determines (the ones listed in "
+                "`NEUTRAL` in `metalemu/timing_calib.py`) to a neutral value, because no other family fixes them. The column names those "
+                "that stayed at the neutral value in that fit; `-` means none did.", ""] if lofo else []),
+             f"Naive roofline for the f32 matvec at 1 column (unique bytes / {consts['bw_dram_gbs']:.0f} GB/s, the fitted `bw_dram_gbs` in `metalemu/timing_constants.json`): "
              f"{naive['roofline_us']:.0f} us predicted against {naive['measured_us']:.0f} us measured "
              f"({naive['roofline_err'] * 100:+.0f}%). The model gives {naive['model_us']:.0f} us ({naive['model_err'] * 100:+.0f}%): "
              f"each thread walks {naive['line_waits']:.0f} cache lines of its own row and waits for each, a delay the roofline does not have "
