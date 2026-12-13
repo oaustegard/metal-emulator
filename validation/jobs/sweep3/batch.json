@@ -1,0 +1,5 @@
+{
+ "format": "metal-batch/1",
+ "description": "Pointer chases at 16 KB to 2 GB (validation/README.md).",
+ "jobs": ["sweep3_chase_16kb.json", "sweep3_chase_1mb.json", "sweep3_chase_16mb.json", "sweep3_chase_128mb.json", "sweep3_chase_512mb.json", "sweep3_chase_2gb.json"]
+}

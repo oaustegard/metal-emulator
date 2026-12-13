@@ -502,6 +502,59 @@ def test_swift_tool_builds_against_the_stub_and_matches_python(tmp_path):
     assert "ALL CHECKS PASSED" in out
 
 
+# ----------------------------------------------------------------------------- the sweep3 job set
+
+SWEEP3 = JOBS / "sweep3"
+
+
+def test_sweep3_is_six_chases_from_16kb_to_2gb_and_not_in_the_root_batch():
+    jobs = gj.collect_jobs(SWEEP3)
+    assert [j["name"] for _, j in jobs] == [f"sweep3_chase_{s}" for s in ("16kb", "1mb", "16mb", "128mb", "512mb", "2gb")]
+    assert [j["meta"]["sweep3"]["bytes"] for _, j in jobs] == [16 << 10, 1 << 20, 16 << 20, 128 << 20, 512 << 20, 2 << 30]
+    assert not any(j["name"].startswith("sweep3") for _, j in gj.collect_jobs(JOBS))
+    for path, j in jobs:
+        gj.validate_job(j, path.parent)
+        words = j["meta"]["sweep3"]["bytes"] // 4
+        p = {k: v[1] for k, v in zip(("n", "row", "k", "mask"), j["buffers"]["0"]["inline"])}
+        assert p["mask"] == words - 1 and p["n"] == 1 and p["k"] == gj.SWEEP3_STEPS
+        assert j["buffers"]["1"] == {"fill": "zeros", "bytes": j["meta"]["sweep3"]["bytes"]}      # no data file, nothing to ship
+    assert (SWEEP3 / "kernels.metal").read_text() == gj.SWEEP3_KERNELS
+
+
+@pytest.mark.parametrize("m", [4, 10, 14])
+def test_the_sweep3_index_is_a_full_period_lcg(m):
+    # Hull-Dobell: the multiplier is 1 mod 4 and the increment odd, so the walk visits every word once before it repeats
+    a, c, n = 1664525, 1013904223, 1 << m
+    assert a % 4 == 1 and c % 2 == 1 and "1664525u" in gj.SWEEP3_KERNELS and "1013904223u" in gj.SWEEP3_KERNELS
+    x, seen = 0, set()
+    for _ in range(n):
+        seen.add(x)
+        x = (x * a + c) & (n - 1)
+    assert len(seen) == n and x == 0
+
+
+@pytest.mark.slow
+def test_sweep3_runs_clean_in_the_emulator_and_ends_where_the_recurrence_says(tmp_path):
+    try:
+        import metalemu.host  # noqa: F401
+    except Exception as e:                                                       # pragma: no cover
+        pytest.skip(f"emulator host API unavailable: {e}")
+    if not shutil.which("clang++") and not shutil.which("clang"):
+        pytest.skip("no clang")
+    r = subprocess.run([sys.executable, str(VAL / "run_emulator.py"), "--out", str(tmp_path), str(SWEEP3)],
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0 and "6 of 6 jobs ok" in r.stdout + r.stderr, r.stdout + r.stderr[-1500:]
+    res = json.loads((tmp_path / "results.json").read_text())["jobs"]
+    for _, j in gj.collect_jobs(SWEEP3):
+        words = j["meta"]["sweep3"]["bytes"] // 4
+        idx = 0
+        for _ in range(gj.SWEEP3_STEPS):
+            idx = (idx * 1664525 + 1013904223) & (words - 1)
+        out = res[j["name"]]
+        assert out["status"] == "ok" and out["outputs"][0]["checks"] == [idx], j["name"]
+        assert json.loads((tmp_path / j["name"] / "report.json").read_text())["diagnostics"] == []
+
+
 # ----------------------------------------------------------------------------- the emulator side
 
 @pytest.mark.slow

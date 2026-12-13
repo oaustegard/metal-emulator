@@ -1,0 +1,39 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep3_chase_16kb",
+ "description": "One thread, 2048 dependent loads per dispatch through a 16384-byte buffer in a pseudo-random single-cycle order (full-period LCG index); each dispatch continues where the last stopped.",
+ "source": "kernels.metal",
+ "kernel": "chase_lcg",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [1, 1, 1],
+  "threadgroup": [1, 1, 1]
+ },
+ "buffers": {
+  "0": {
+   "inline": [["u32", 1], ["u32", 1], ["u32", 2048], ["u32", 4095], ["f32", 0.0], ["f32", 0.0], ["u32", 0], ["u32", 0]]
+  },
+  "1": {
+   "fill": "zeros",
+   "bytes": 16384
+  },
+  "2": {
+   "fill": "zeros",
+   "bytes": 16
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "u32",
+   "exact": true,
+   "check_indices": [0]
+  }
+ ],
+ "meta": {
+  "sweep3": {
+   "kind": "chase",
+   "bytes": 16384
+  }
+ }
+}

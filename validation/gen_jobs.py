@@ -7,7 +7,7 @@ every buffer a job names must come out bit-identical on both sides. This module 
 the Python half of that promise: `generate()` implements each generator exactly as
 metal_run.swift does, and KNOWN pins the first values the Swift side must match.
 
-    python3 validation/gen_jobs.py generate            write validation/jobs/{calib,sweep}
+    python3 validation/gen_jobs.py generate            write validation/jobs/{calib,sweep,sweep2,sweep3}
     python3 validation/gen_jobs.py check [PATH ...]    validate job, batch or directory
     python3 validation/gen_jobs.py known [--swift]     the known-value table
     python3 validation/gen_jobs.py hashes PATH [--only a,b]   sha256 of each input buffer
@@ -940,6 +940,48 @@ def sweep2_jobs() -> list[dict]:
     return jobs
 
 
+SWEEP3_KERNELS = """// Kernels of the sweep3 job set: dependent loads through a working set the walk really covers, so the time per step is the
+// latency of the memory level that holds the buffer (docs/DESIGN.md "Timing model", validation/README.md "sweep3").
+#include <metal_stdlib>
+using namespace metal;
+
+struct P { uint n; uint row; uint k; uint cols; float a; float b; uint pad0; uint pad1; };
+
+// One thread walks p.k steps through a buffer of p.cols + 1 words. The index moves by the full-period LCG idx*1664525 + 1013904223
+// (modulo the power of two p.cols + 1: multiplier = 1 mod 4 and an odd increment, so the walk visits every word once per period, a
+// pseudo-random single cycle with no stride a prefetcher could follow). The buffer is zero-filled and each step adds the word it
+// loads, so the next address waits for the load. The walk starts where the previous dispatch stopped (d[0], zero on a fresh buffer):
+// a pass of repeated dispatches keeps reaching lines it has not touched since the buffer was filled, until it has gone round the cycle.
+kernel void chase_lcg(constant P &p [[buffer(0)]], const device uint *s [[buffer(1)]], device uint *d [[buffer(2)]],
+                      uint3 g [[thread_position_in_grid]]) {
+    uint i = g.y * p.row + g.x;
+    if (i >= p.n) { return; }
+    uint idx = d[0];
+    for (uint j = 0u; j < p.k; j++) { idx = (idx * 1664525u + 1013904223u + s[idx]) & p.cols; }
+    d[0] = idx;
+}
+"""
+
+SWEEP3_STEPS = 2048
+SWEEP3_SIZES = (("16kb", 1 << 14), ("1mb", 1 << 20), ("16mb", 1 << 24), ("128mb", 1 << 27), ("512mb", 1 << 29), ("2gb", 1 << 31))
+
+
+def sweep3_jobs() -> list[dict]:
+    """Six pointer chases through buffers of 16 KB to 2 GB. The index follows a full-period LCG, so one walk covers the buffer
+    in a pseudo-random order; every dispatch continues where the last stopped, so a pass of dispatches keeps meeting lines it has
+    not touched for a long time. Not fitted: the next Mac run measures them."""
+    jobs: list[dict] = []
+    g = grid_of(1, 1)
+    for name, nbytes in SWEEP3_SIZES:
+        words = nbytes // 4
+        jobs.append(_job(f"sweep3_chase_{name}", f"One thread, {SWEEP3_STEPS} dependent loads per dispatch through a {nbytes}-byte buffer in a pseudo-random "
+                         "single-cycle order (full-period LCG index); each dispatch continues where the last stopped.", "chase_lcg", g,
+                         {0: {"inline": [["u32", 1], ["u32", g["row"]], ["u32", SWEEP3_STEPS], ["u32", words - 1], ["f32", 0.0], ["f32", 0.0], ["u32", 0], ["u32", 0]]},
+                          1: {"fill": "zeros", "bytes": nbytes}, 2: {"fill": "zeros", "bytes": 16}},
+                         [_out(2, "u32", 16, [0], exact=True)], source="kernels.metal", meta={"sweep3": {"kind": "chase", "bytes": nbytes}}))
+    return jobs
+
+
 # Where each calib job's number lives in a metal-calib result file (metal.json and friends).
 # locator: (section, selector); used by compare.py for check values and by timing_calib for times.
 def legacy_locators(job: dict) -> list[tuple]:
@@ -1145,6 +1187,18 @@ def generate_all(root: Path = JOBS_DIR) -> list[Path]:
         written.append(d / f"{j['name']}.json")
     write_json(d / "batch.json", {"format": FORMAT_BATCH, "description": "Jobs that separate timing-model terms (validation/README.md).",
                                   "jobs": [f"{j['name']}.json" for j in sweep2]})
+    written.append(d / "batch.json")
+    # sweep3 likewise: pointer chases through a random cycle at six sizes, for the next Mac run
+    d = root / "sweep3"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "kernels.metal").write_text(SWEEP3_KERNELS)
+    sweep3 = sweep3_jobs()
+    for j in sweep3:
+        validate_job(j, d, check_files=False)
+        write_json(d / f"{j['name']}.json", j)
+        written.append(d / f"{j['name']}.json")
+    write_json(d / "batch.json", {"format": FORMAT_BATCH, "description": "Pointer chases at 16 KB to 2 GB (validation/README.md).",
+                                  "jobs": [f"{j['name']}.json" for j in sweep3]})
     written.append(d / "batch.json")
     cpu_ref = json.loads((DATA_DIR / "cpu_reference.json").read_text())
     write_json(root / "calib" / "reference.json", reference_doc(calib, cpu_ref))
