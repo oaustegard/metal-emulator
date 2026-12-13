@@ -1,0 +1,44 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep2_matvec_reread_f32_r0256",
+ "description": "matvec_f32_1 loop over 4096 columns that rereads 32 words of each row: loads hit the L1.",
+ "source": "kernels.metal",
+ "kernel": "matvec_reread_f32",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [4, 1, 1],
+  "threadgroup": [64, 1, 1]
+ },
+ "buffers": {
+  "0": {
+   "inline": [["u32", 256], ["u32", 256], ["u32", 0], ["u32", 4096], ["f32", 0.0], ["f32", 0.0], ["u32", 0], ["u32", 0]]
+  },
+  "1": {
+   "fill": "unit_f32",
+   "count": 1048576
+  },
+  "2": {
+   "fill": "unit_f32",
+   "count": 4096
+  },
+  "3": {
+   "fill": "zeros",
+   "bytes": 1024
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 3,
+   "dtype": "f32",
+   "rtol": 0.0001,
+   "atol": 0.001,
+   "check_indices": [0, 255]
+  }
+ ],
+ "meta": {
+  "sweep2": {
+   "kind": "matvec",
+   "variant": "L1 hits only"
+  }
+ }
+}

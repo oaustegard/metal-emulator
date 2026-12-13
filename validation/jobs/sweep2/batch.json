@@ -1,0 +1,5 @@
+{
+ "format": "metal-batch/1",
+ "description": "Jobs that separate timing-model terms (validation/README.md).",
+ "jobs": ["sweep2_chase_l1_16kb.json", "sweep2_chase_slc_16mb.json", "sweep2_chase_dram_512mb.json", "sweep2_tiny_store.json", "sweep2_tiny_copy.json", "sweep2_alu2_f32.json", "sweep2_alu_ilp4_f32.json", "sweep2_matvec_reread_f32_r0256.json"]
+}

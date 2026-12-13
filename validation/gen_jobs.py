@@ -832,6 +832,114 @@ def sweep_jobs() -> list[dict]:
     return jobs
 
 
+SWEEP2_KERNELS = """// Kernels of the sweep2 job set: they separate terms the calib and sweep jobs leave entangled in the timing model
+// (docs/DESIGN.md "Timing model"). Buffer 0 is the parameter block of ../calib/kernels.metal.
+#include <metal_stdlib>
+using namespace metal;
+
+struct P { uint n; uint row; uint k; uint cols; float a; float b; uint pad0; uint pad1; };
+
+// Dependent loads: p.k steps, each reads one word of a zero-filled buffer and moves p.pad0 words on (mask p.cols).
+// One thread per row of the grid. The time per step is the load-to-use latency at the working-set size p.cols + 1 words.
+kernel void chase(constant P &p [[buffer(0)]], const device uint *s [[buffer(1)]], device uint *d [[buffer(2)]],
+                  uint3 g [[thread_position_in_grid]]) {
+    uint i = g.y * p.row + g.x;
+    if (i >= p.n) { return; }
+    uint idx = (i * 17u) & p.cols;
+    for (uint j = 0u; j < p.k; j++) { idx = (idx + s[idx] + p.pad0) & p.cols; }
+    d[i] = idx;
+}
+
+// One thread that only stores: no load, so nothing waits on an earlier dispatch's store.
+kernel void tiny_store(constant P &p [[buffer(0)]], device float *d [[buffer(1)]], uint3 g [[thread_position_in_grid]]) {
+    if (g.x == 0u && g.y == 0u) { d[0] = p.a; }
+}
+
+// One thread that loads one buffer and stores another: a load no earlier dispatch stored to.
+kernel void tiny_copy(constant P &p [[buffer(0)]], const device float *s [[buffer(1)]], device float *d [[buffer(2)]],
+                      uint3 g [[thread_position_in_grid]]) {
+    if (g.x == 0u && g.y == 0u) { d[0] = s[0] + p.a; }
+}
+
+// The chain of alu_f32 with two dependent multiply-adds per loop iteration instead of one.
+kernel void alu2_f32(constant P &p [[buffer(0)]], device float *d [[buffer(1)]], uint3 g [[thread_position_in_grid]]) {
+    uint i = g.y * p.row + g.x;
+    if (i >= p.n) { return; }
+    float x = float(i & 1023u) / 1024.0f;
+    float a = p.a;
+    float b = p.b;
+    for (uint j = 0u; j < p.k; j++) { x = x * a + b; x = x * b + a; }
+    d[i] = x;
+}
+
+// Four independent chains of alu_f32: the same loop control, four times the arithmetic, no longer dependency path.
+kernel void alu_ilp4_f32(constant P &p [[buffer(0)]], device float *d [[buffer(1)]], uint3 g [[thread_position_in_grid]]) {
+    uint i = g.y * p.row + g.x;
+    if (i >= p.n) { return; }
+    float x0 = float(i & 1023u) / 1024.0f;
+    float x1 = x0 + 0.25f;
+    float x2 = x0 + 0.5f;
+    float x3 = x0 + 0.75f;
+    float a = p.a;
+    float b = p.b;
+    for (uint j = 0u; j < p.k; j++) { x0 = x0 * a + b; x1 = x1 * a + b; x2 = x2 * a + b; x3 = x3 * a + b; }
+    d[i] = x0 + x1 + x2 + x3;
+}
+
+// matvec_f32_1 that reads the same 32 words of its row again and again: every load of w hits the L1, no new cache line
+// is ever fetched, and the loop has the same instructions as matvec_f32_1.
+kernel void matvec_reread_f32(constant P &p [[buffer(0)]], const device float *w [[buffer(1)]], const device float *x [[buffer(2)]],
+                              device float *y [[buffer(3)]], uint3 g [[thread_position_in_grid]]) {
+    uint r = g.y * p.row + g.x;
+    if (r >= p.n) { return; }
+    float acc = 0.0f;
+    uint base = r * p.cols;
+    for (uint c = 0u; c < p.cols; c++) { acc += float(w[base + (c & 31u)]) * float(x[c]); }
+    y[r] = acc;
+}
+"""
+
+
+def sweep2_jobs() -> list[dict]:
+    """Ten small jobs that separate model terms the calib and sweep data leave entangled: the dispatch floor from the
+    memory round trip and from a read-after-write across dispatches, the cost of one dependent ALU step from the
+    wait for a load, and a load that hits the L1 from one that fetches a new line."""
+    jobs: list[dict] = []
+    src = "kernels.metal"
+    steps = 4096
+    for name, words in (("l1_16kb", 1 << 12), ("slc_16mb", 1 << 22), ("dram_512mb", 1 << 27)):
+        g = grid_of(1, 1)
+        jobs.append(_job(f"sweep2_chase_{name}", f"One thread, {steps} dependent loads, 128-byte steps through a {words * 4}-byte buffer: "
+                         "the time per load is the load-to-use latency of that working set.", "chase", g,
+                         {0: {"inline": [["u32", 1], ["u32", g["row"]], ["u32", steps], ["u32", words - 1], ["f32", 0.0], ["f32", 0.0], ["u32", 32], ["u32", 0]]},
+                          1: {"fill": "zeros", "bytes": words * 4}, 2: {"fill": "zeros", "bytes": 4}},
+                         [_out(2, "u32", 4, [0], exact=True)], source=src, meta={"sweep2": {"kind": "chase", "bytes": words * 4}}))
+    g1 = grid_of(1, 1)
+    p1 = params_buffer(1, g1["row"], a=1.5)
+    jobs.append(_job("sweep2_tiny_store", "One thread stores one word; it loads nothing.", "tiny_store", g1,
+                     {0: p1, 1: {"fill": "zeros", "bytes": 16}}, [_out(1, "f32", 16, [0], exact=True)], source=src,
+                     meta={"sweep2": {"kind": "dispatch", "variant": "store only"}}))
+    jobs.append(_job("sweep2_tiny_copy", "One thread loads one word of one buffer and stores another buffer.", "tiny_copy", g1,
+                     {0: p1, 1: {"fill": "zeros", "bytes": 16}, 2: {"fill": "zeros", "bytes": 16}},
+                     [_out(2, "f32", 16, [0], exact=True)], source=src, meta={"sweep2": {"kind": "dispatch", "variant": "load and store, different buffers"}}))
+    n = 1 << 14
+    g = grid_of(n)
+    pa = params_buffer(n, g["row"], k=ALU_K, a=0.999, b=0.001)
+    for kernel, what in (("alu2_f32", "two dependent multiply-adds per iteration"), ("alu_ilp4_f32", "four independent chains")):
+        jobs.append(_job(f"sweep2_{kernel}", f"{kernel} on 2^14 threads, {ALU_K} iterations: {what}.", kernel, g,
+                         {0: pa, 1: {"fill": "zeros", "bytes": n * 4}}, [_out(1, "f32", n * 4, [0, 1, n - 1])], source=src,
+                         meta={"sweep2": {"kind": "alu", "variant": what}}))
+    rows = 256
+    g = grid_of(rows)
+    jobs.append(_job("sweep2_matvec_reread_f32_r0256", f"matvec_f32_1 loop over {MV_COLS} columns that rereads 32 words of each row: loads hit the L1.",
+                     "matvec_reread_f32", g,
+                     {0: params_buffer(rows, g["row"], cols=MV_COLS), 1: {"fill": "unit_f32", "count": rows * MV_COLS},
+                      2: {"fill": "unit_f32", "count": MV_COLS}, 3: {"fill": "zeros", "bytes": rows * 4}},
+                     [_out(3, "f32", rows * 4, [0, rows - 1], tol={"rtol": 1e-4, "atol": 1e-3})], source=src,
+                     meta={"sweep2": {"kind": "matvec", "variant": "L1 hits only"}}))
+    return jobs
+
+
 # Where each calib job's number lives in a metal-calib result file (metal.json and friends).
 # locator: (section, selector); used by compare.py for check values and by timing_calib for times.
 def legacy_locators(job: dict) -> list[tuple]:
@@ -1026,6 +1134,18 @@ def generate_all(root: Path = JOBS_DIR) -> list[Path]:
         written.append(d / "batch.json")
     write_json(root / "batch.json", {"format": FORMAT_BATCH, "description": "calib, then sweep.", "jobs": ["calib/batch.json", "sweep/batch.json"]})
     written.append(root / "batch.json")
+    # sweep2 is a separate batch, not part of the root one: it is the next Mac run, kept apart from the measured sets
+    d = root / "sweep2"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "kernels.metal").write_text(SWEEP2_KERNELS)
+    sweep2 = sweep2_jobs()
+    for j in sweep2:
+        validate_job(j, d, check_files=False)
+        write_json(d / f"{j['name']}.json", j)
+        written.append(d / f"{j['name']}.json")
+    write_json(d / "batch.json", {"format": FORMAT_BATCH, "description": "Jobs that separate timing-model terms (validation/README.md).",
+                                  "jobs": [f"{j['name']}.json" for j in sweep2]})
+    written.append(d / "batch.json")
     cpu_ref = json.loads((DATA_DIR / "cpu_reference.json").read_text())
     write_json(root / "calib" / "reference.json", reference_doc(calib, cpu_ref))
     written.append(root / "calib" / "reference.json")

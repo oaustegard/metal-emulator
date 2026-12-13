@@ -3,11 +3,10 @@
     python3 -m metalemu.timing fit [--runs metal.json metal-rerun.json] [--counters DIR]
                                    [--jobs validation/jobs] [--write] [--report validation/README.md]
 
-Cases are the calib jobs (validation/jobs/calib) that have a measured GPU time. Their counters come
+Cases are the calib and sweep jobs (validation/jobs/{calib,sweep}) that have a measured GPU time. Their counters come
 from an emulator run when --counters DIR holds <job>/report.json, and otherwise from `analytic()`:
 the kernels are simple enough that the bytes, lines and operations each touches are known exactly
-from the job file. Times come from the Mac: metal-calib result files (validation/data/metal-calib)
-or a results.json written by validation/mac/metal_run.swift.
+from the job file. Times come from the Mac: results.json files written by validation/mac/metal_run.swift.
 
 The fit minimises the squared log ratio of predicted to measured time over the in-sample cases, with
 Levenberg-Marquardt in log-parameter space and a weak pull toward the starting constants for
@@ -39,7 +38,8 @@ VALIDATION = REPO / "validation"
 sys.path.insert(0, str(VALIDATION))
 import gen_jobs as gj  # noqa: E402
 
-DEFAULT_RUNS = [VALIDATION / "data" / "metal-calib" / "metal.json", VALIDATION / "data" / "metal-calib" / "metal-rerun.json"]
+DEFAULT_RUNS = [VALIDATION / "results" / "2026-12-12-m5max" / "results.json",
+                VALIDATION / "results" / "2026-12-13-m5max-bridge" / "results.json"]
 HOLDOUT_RULE = ("Within each family of cases, ordered by size (copy and triad: MB per buffer; threadgroup sweeps: threads "
                 "per group; matvec: token columns; sweeps: log2 size), the cases at positions 1, 4, 7, ... (0-based) are held "
                 "out; the rest are in-sample. The rule was fixed before any fit. The first case of every family is "
@@ -84,7 +84,11 @@ def analytic(job: dict) -> tuple[dict, dict]:
     n = p["n"]                                # active threads: those with i < n (the others return at once)
     sgs_per_group = -(-tg // 32)
     nsg = -(-n // 32)                         # SIMD-groups with active lanes
-    P = _buf(read=n * 8, lines_read=1)        # `constant P &p`: n and row are read by every active thread, one line
+    sg_launched = groups * sgs_per_group
+    pa = {"tiny": 1, "copy_f32": 2, "triad_f32": 3, "alu_u32": 3, "alu_f32": 5, "alu_f16": 5}.get(kern, 2 if kern.startswith("fill_") else None)
+    if pa is None and re.fullmatch(r"matvec_(f32|f16)_(\d)", kern):
+        pa = 2 + int(kern[-1])                # the parameter fields the kernel reads: each is one SIMD access to the same line
+    P = _buf(read=n * 8, lines_read=1, accesses=pa * sg_launched, lines=pa * sg_launched)   # `constant P &p`: n and row are read by every active thread, one line
     counters = {"threads": threads, "threadgroups": groups, "simdgroups": groups * sgs_per_group, "barriers": 0,
                 "simd_collectives": 0, "atomics": 0, "tg_bytes": {"read": 0, "write": 0}, "tg_alloc": 0, "buffers": {"0": P}}
     ops: dict = {}
@@ -96,8 +100,8 @@ def analytic(job: dict) -> tuple[dict, dict]:
 
     m = re.fullmatch(r"matvec_(f32|f16)_(\d)", kern)
     if kern == "tiny":
-        counters["buffers"]["0"] = _buf(read=4, lines_read=1)
-        counters["buffers"]["1"] = _buf(4, 4, 1, 1, 1, 1)
+        counters["buffers"]["0"] = _buf(read=4, lines_read=1, accesses=1, lines=1)
+        counters["buffers"]["1"] = _buf(4, 4, 1, 1, 2, 2)           # d[0] = d[0] + a: one load and one store
         ops = {"int": 6, "fp32": 1}
     elif kern.startswith("fill_"):
         es = 4 if kern.endswith("f32") else 2
@@ -248,8 +252,8 @@ INITIAL = [
     # (name, value, unit, provenance of the initial value, role). The twelve constants the calib data moves start from
     # generic values, so the held-out errors do not depend on numbers read off the held-out measurements; the others
     # are placeholders (c_fp16, c_trans, mem_latency_us, latency_ns and the threadgroup, barrier, collective and atomic terms).
-    ('t_dispatch_us', 3.0, 'us',
-     'generic starting value, not read from the measurements',
+    ('t_dispatch_us', 0.5, 'us',
+     'generic starting value: the launch cost of a dispatch on an Apple GPU is well under a microsecond',
      'GPU time of one dispatch of a one-thread kernel inside a pass'),
     ('bw_dram_gbs', 300.0, 'GB/s',
      'generic starting value, not read from the measurements',
@@ -257,15 +261,12 @@ INITIAL = [
     ('bw_cache_gbs', 600.0, 'GB/s',
      'generic starting value, not read from the measurements',
      'streaming bandwidth while the traffic fits the system-level cache'),
-    ('cache_s0_mb', 4.0, 'MB',
-     'generic starting value, not read from the measurements',
+    ('cache_s0_mb', 32.0, 'MB',
+     'generic starting value: Max-class Apple chips carry a system-level cache of a few tens of MB',
      'traffic at which the bandwidth is halfway between cache and DRAM'),
-    ('cache_p', 2.0, '',
-     'generic starting value, not read from the measurements',
+    ('cache_p', 4.0, '',
+     'generic starting value: a working set falls out of a cache over a narrow range of sizes',
      'sharpness of the cache-to-DRAM transition'),
-    ('stride_penalty', 0.05, '',
-     'generic starting value, not read from the measurements',
-     'extra DRAM cost of a buffer whose SIMD loads touch 32 separate lines instead of 1'),
     ('tg_launch_ns', 1.0, 'ns',
      'generic starting value, not read from the measurements',
      'front-end cost per threadgroup; a floor on the time of a kernel with many small groups'),
@@ -287,15 +288,15 @@ INITIAL = [
     ('c_trans', 4.0, '',
      'placeholder: not measured by metal-calib; order-of-magnitude placeholder until the validation/jobs tgbar jobs are measured on the Mac',
      'cost of a transcendental op in fp32 ops'),
-    ('overlap_leak', 1.0, '',
-     'generic starting value, not read from the measurements',
-     'share of the non-binding terms that adds to the binding one (0 = perfect overlap, 1 = none)'),
-    ('mem_latency_us', 0.1, 'us',
-     "placeholder: metal-calib's one-thread kernel reads and writes one line and costs 1.29 us in total, so this is at most that; separated from t_dispatch_us only by the sweep jobs (validation/jobs/sweep), not yet measured",
-     'fixed latency of a dependent DRAM access; a floor under a kernel that touches memory'),
-    ('latency_ns', 2.5, 'ns',
-     'not measured by metal-calib; order-of-magnitude placeholder until the validation/jobs tgbar jobs are measured on the Mac',
-     'latency of one dependent ALU op; sets the serial floor of a grid too small to fill the GPU'),
+    ('mem_latency_us', 0.4, 'us',
+     "prior: a DRAM load-to-use round trip of an Apple GPU is a few hundred ns (public pointer-chase measurements); the data fix it only through the one-thread read-modify-write job, which pays it three times",
+     'load-to-use latency of a DRAM access: a kernel that touches memory pays it once, before its data arrives'),
+    ('latency_ns', 5.0, 'ns',
+     'generic starting value: a dependent ALU instruction takes a handful of cycles at a GPU clock near 1.4 GHz',
+     'time of one dependent instruction step in a thread (one op of a dependency chain, loop control included)'),
+    ('miss_trips', 2.0, '',
+     'prior: a dependent access to a line that is not cached costs about two memory round trips (the address translation, then the data); the sweeps give one equation per kernel, so it cannot also be fitted',
+     'memory round trips a thread pays for each uncached line it waits on (each further line of a stream, or a load of what the previous dispatch stored)'),
     ('tg_bw_gbs', 8000.0, 'GB/s',
      'not measured by metal-calib; order-of-magnitude placeholder until the validation/jobs tgbar jobs are measured on the Mac',
      'aggregate threadgroup-memory bandwidth'),
@@ -324,14 +325,14 @@ def initial_constants() -> T.Constants:
     return T.Constants({"schema": "metalemu-timing-constants/1", "target": INITIAL_TARGET, "constants": entries})
 
 
-FREE = ["t_dispatch_us", "bw_dram_gbs", "bw_cache_gbs", "cache_s0_mb", "cache_p", "stride_penalty", "tg_launch_ns",
-        "chain_rate_gops", "peak_rate_gops", "c_fp16", "c_conv", "c_int", "overlap_leak", "mem_latency_us", "latency_ns"]
-# Only the sweep jobs separate these from t_dispatch_us and the bandwidth terms; without sweep cases they keep their placeholder.
-SWEEP_ONLY = {"mem_latency_us", "latency_ns"}
+FREE = ["t_dispatch_us", "bw_dram_gbs", "bw_cache_gbs", "cache_s0_mb", "cache_p", "tg_launch_ns",
+        "chain_rate_gops", "peak_rate_gops", "c_fp16", "c_conv", "c_int", "latency_ns"]
+# Only the sweep jobs (grids too small to fill the GPU) show the serial floor; without sweep cases they keep their starting value.
+SWEEP_ONLY = {"latency_ns"}
 BOUNDS = {"t_dispatch_us": (0.2, 10), "bw_dram_gbs": (50, 2000), "bw_cache_gbs": (100, 5000), "cache_s0_mb": (1, 512),
-          "cache_p": (1, 12), "stride_penalty": (1e-3, 20), "tg_launch_ns": (0.01, 50), "chain_rate_gops": (100, 1e5),
-          "peak_rate_gops": (100, 1e6), "c_fp16": (0.1, 10), "c_conv": (0.1, 20), "c_int": (0.2, 5), "overlap_leak": (1e-3, 1.0),
-          "mem_latency_us": (0.01, 20), "latency_ns": (0.1, 100)}
+          "cache_p": (1, 12), "tg_launch_ns": (0.01, 50), "chain_rate_gops": (100, 1e5),
+          "peak_rate_gops": (100, 1e6), "c_fp16": (0.1, 10), "c_conv": (0.1, 20), "c_int": (0.2, 5),
+          "mem_latency_us": (0.01, 20), "latency_ns": (0.1, 100), "miss_trips": (0.1, 50), }
 
 
 def predict_case(c: Case, consts: T.Constants, use_priors=True) -> float:
@@ -356,10 +357,9 @@ def _lm(fun, x0, lo, hi, iters=100):
         J = np.empty((len(r), len(x)))
         for j in range(len(x)):
             h = 1e-4
-            xp, xm = x.copy(), x.copy()
-            xp[j] = min(x[j] + h, hi[j])
-            xm[j] = max(x[j] - h, lo[j])
-            J[:, j] = (fun(xp) - fun(xm)) / max(xp[j] - xm[j], 1e-12)
+            xp = x.copy()
+            xp[j] = x[j] + h if x[j] + h <= hi[j] else x[j] - h
+            J[:, j] = (fun(xp) - r) / (xp[j] - x[j])
         g = J.T @ r
         H = J.T @ J
         improved = False
@@ -414,8 +414,8 @@ def apply_provenance(consts: T.Constants, moved: list[str], cases: list[Case], r
     for n in moved:
         e = doc["constants"][n]
         e["status"] = "fitted"
-        e["provenance"] = (f"fitted by `python3 -m metalemu.timing fit` on {ntrain} in-sample calib cases, runs {src} "
-                           f"(metal-calib, M5 Max); {e.get('role', '')}").strip().rstrip(";")
+        e["provenance"] = (f"fitted by `python3 -m metalemu.timing fit` on {ntrain} in-sample cases (calib and sweep jobs), runs {src} "
+                           f"(M5 Max); {e.get('role', '')}").strip().rstrip(";")
     doc["fit"] = {"date": date, "runs": [Path(r).name for r in runs], "cases": len(cases), "in_sample": ntrain,
                   "held_out": len(cases) - ntrain, "holdout_rule": HOLDOUT_RULE, "counters": sorted({c.counters_source for c in cases})}
     return T.Constants(doc)
@@ -425,21 +425,37 @@ def apply_provenance(consts: T.Constants, moved: list[str], cases: list[Case], r
 # stays uninformed instead of keeping a value read off the measurements being predicted: no stride
 # penalty, no overlap, unit op costs, and round numbers (not the fitted ones) for the two terms that are
 # only binding in a few cases (a threadgroup-launch limit of 1 ns per group, an ALU ceiling of 5000 Gop/s).
-NEUTRAL = {"stride_penalty": 1e-3, "tg_launch_ns": 1.0, "c_fp16": 1.0, "c_conv": 1.0, "c_int": 1.0, "overlap_leak": 1.0,
-           "peak_rate_gops": 5000.0}
+NEUTRAL = {"tg_launch_ns": 1.0, "c_fp16": 1.0, "c_conv": 1.0, "c_int": 1.0, "peak_rate_gops": 5000.0}
 
 
-def leave_family_out(cases: list[Case], consts: T.Constants) -> list[dict]:
+def leave_family_out(cases: list[Case], consts: T.Constants | None = None) -> list[dict]:
     """For each family: fit on every other family (all their cases, held-out ones included), predict this one.
     A much harder test than the neighbour hold-out: the family's own constants are never seen."""
-    out = []
-    for fam in dict.fromkeys(c.family for c in cases):
-        cs = [replace(c, holdout=(c.family == fam)) for c in cases]
-        fitted, moved = fit(cs, consts.with_values(**NEUTRAL), starts=1)
-        errs = [predict_case(c, fitted) / c.meas - 1.0 for c in cs if c.family == fam]
-        out.append({"family": fam, "n": len(errs), "median_abs": float(np.median(np.abs(errs))), "max_abs": float(np.max(np.abs(errs))),
-                    "bias": float(np.mean(errs)), "unidentified": [n for n in NEUTRAL if n not in moved]})
-    return out
+    start = initial_constants().with_values(**NEUTRAL)   # the same starting values as every fit, so nothing fitted to the left-out family leaks in
+    global _LOFO_CTX
+    fams = list(dict.fromkeys(c.family for c in cases))
+    _LOFO_CTX = (cases, start)
+    try:
+        import multiprocessing as mp
+        with mp.get_context("fork").Pool(min(len(fams), mp.cpu_count())) as pool:
+            return pool.map(_lofo_one, fams)
+    except (ValueError, OSError):            # no fork on this platform: one family after the other
+        return [_lofo_one(f) for f in fams]
+
+
+_LOFO_CTX: tuple | None = None
+
+
+def _lofo_one(fam: str) -> dict:
+    cases, start = _LOFO_CTX
+    cs = [replace(c, holdout=(c.family == fam)) for c in cases]
+    fitted, moved = fit(cs, start, starts=LOFO_STARTS)
+    errs = [predict_case(c, fitted) / c.meas - 1.0 for c in cs if c.family == fam]
+    return {"family": fam, "n": len(errs), "median_abs": float(np.median(np.abs(errs))), "max_abs": float(np.max(np.abs(errs))),
+            "bias": float(np.mean(errs)), "unidentified": [n for n in NEUTRAL if n not in moved]}
+
+
+LOFO_STARTS = 3
 
 
 def format_lofo(rows: list[dict]) -> str:
@@ -501,31 +517,27 @@ def readme_block(rows: list[dict], s: dict, consts: T.Constants, runs, naive: di
         how = "Counters are analytic (`metalemu.timing_calib.analytic`); `--counters DIR` fits emulator-run counters instead."
     else:
         how = f"Counters come from {', '.join(sorted(sources))}."
-    lines = [REPORT_BEGIN, "", f"Runs fitted against: {', '.join(Path(r).name for r in runs)} (metal-calib, 2026-12-12, M5 Max, macOS 27.2.1). "
+    lines = [REPORT_BEGIN, "", f"Runs fitted against: {', '.join(Path(r).name for r in runs)} (calib and sweep jobs, M5 Max, macOS 27.2.1). "
              f"{len(rows)} cases: {s['in_sample']['n']} in-sample, {s['held_out']['n']} held out. {how}", "",
              f"Hold-out rule: {HOLDOUT_RULE}", "", "```", format_table(rows), "```", "", "```", format_summary(s), "```", "",
              *(["Leave-one-family-out (fit on every other family, predict this one; the family's own constants are never seen):", "",
                 "```", format_lofo(lofo), "```", ""] if lofo else []),
-             f"Naive roofline for the f32 matvec at 1 column (unique bytes / {consts['bw_dram_gbs']:.0f} GB/s, no stride term): "
+             f"Naive roofline for the f32 matvec at 1 column (unique bytes / {consts['bw_dram_gbs']:.0f} GB/s): "
              f"{naive['roofline_us']:.0f} us predicted against {naive['measured_us']:.0f} us measured "
-             f"({naive['roofline_err'] * 100:+.0f}%); with the coalescing term the model gives {naive['model_us']:.0f} us "
-             f"({naive['model_err'] * 100:+.0f}%). Without the `simd_accesses`/`simd_lines` counters the model assumes coalesced access "
-             f"and gives {naive['no_counter_us']:.0f} us ({naive['no_counter_err'] * 100:+.0f}%).", "", REPORT_END]
+             f"({naive['roofline_err'] * 100:+.0f}%). The model gives {naive['model_us']:.0f} us ({naive['model_err'] * 100:+.0f}%): "
+             f"each thread walks {naive['line_waits']:.0f} cache lines of its own row and waits for each, a delay the roofline does not have "
+             f"and the streaming time adds to.", "", REPORT_END]
     return "\n".join(lines)
 
 
 def naive_matvec(cases: list[Case], consts: T.Constants) -> dict:
     c = next(c for c in cases if c.name == "calib_matvec_f32_1")
-    k = json.loads(json.dumps(c.counters))
-    lines = sum(b["lines_read"] + b["lines_written"] for b in k["buffers"].values())
+    lines = sum(b["lines_read"] + b["lines_written"] for b in c.counters["buffers"].values())
     roof = T.LINE * lines / (consts["bw_dram_gbs"] * 1e3) + consts["t_dispatch_us"]
     model = T.predict(c.counters, c.ops, consts).total_us
-    for b in k["buffers"].values():
-        b.pop("simd_accesses", None)
-        b.pop("simd_lines", None)
-    nc = T.predict(k, c.ops, consts).total_us
+    waits = sum(max(0.0, b["lines_read"] / c.counters["threads"] - 1.0) for b in c.counters["buffers"].values())
     return {"measured_us": c.meas, "roofline_us": roof, "roofline_err": roof / c.meas - 1, "model_us": model,
-            "model_err": model / c.meas - 1, "no_counter_us": nc, "no_counter_err": nc / c.meas - 1}
+            "model_err": model / c.meas - 1, "line_waits": waits}
 
 
 def write_report(path: Path, block: str) -> None:

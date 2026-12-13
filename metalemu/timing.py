@@ -28,13 +28,17 @@ Inputs
             term is None and the prediction is a lower bound.
 
 Model (all times in microseconds)
-  total = dispatch + max(launch, body)
-  body  = max(T) + overlap_leak * (sum(T) - max(T)),  T = {dram, alu, tg_memory, barriers, collectives, atomics}
-  dram  = mem_latency + sum_b(128 * lines_b / efficiency_b) / bandwidth(S)
+  total = dispatch + chain + max(launch, body)
+  body  = dram + alu + tg_memory + barriers + collectives + atomics     (a thread waits, then computes: the terms add)
+  dram  = mem_latency + 128 * lines / bandwidth(S)
           bandwidth(S) falls from bw_cache to bw_dram as the traffic S = 128 * unique lines grows past cache_s0
-          efficiency_b = 1 / (1 + stride_penalty * (coalescing_b - 1) / 31)
-  alu   = max(ops_eq / min(peak, ilp * chain_rate),  (ops_eq / threads / ilp) * latency)
-          the second term is the serial floor of a grid too small to fill the GPU
+  alu   = max(throughput, serial)
+          throughput = ops_eq / min(peak, ilp * chain_rate)           (ops_eq weighs op kinds; a GPU full of threads)
+          serial     = steps * latency + line_waits * miss_trips * mem_latency      (what one thread cannot skip)
+          steps      = dependent instruction steps per thread = ops / threads / ilp (an independent chain overlaps the others)
+          line_waits = cache lines one thread fetches one after another: for each buffer, lines_read / threads - 1 (not below 0)
+          A grid too small to fill the GPU takes `serial` however little work it holds; a full one takes `throughput`.
+  chain = miss_trips * mem_latency when a buffer is both read and written: the next dispatch loads what this one stored
   launch = threadgroups * tg_launch_ns   (a front-end limit that does not overlap with the rest)
 Constants live in timing_constants.json, each with a status (fitted, derived or prior) and its
 provenance; a prediction names the priors it leaned on. Failures degrade to None, never to 0: a
@@ -186,31 +190,22 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
         assumptions.append("launch: counters.threadgroups missing")
 
     # ---- DRAM
+    total_lines = 0.0
+    line_waits = 0.0                         # lines a thread fetches one after the other, beyond the first of each buffer
+    in_place = False                         # a buffer the dispatch both reads and writes: the next dispatch reads what this one stored
     bufs = k.get("buffers")
     if isinstance(bufs, dict) and bufs:
-        eff_bytes = 0.0
-        total_lines = 0.0
-        lpa_missing = False
         for idx, b in bufs.items():
             lr, lw = _num(b, "lines_read", f"buffers[{idx}]"), _num(b, "lines_written", f"buffers[{idx}]")
             if lr is None or lw is None:
                 raise ValueError(f"buffers[{idx}] needs lines_read and lines_written")
-            lines = lr + lw
-            sa, sl = _num(b, "simd_accesses", f"buffers[{idx}]"), _num(b, "simd_lines", f"buffers[{idx}]")
-            if sa and sl is not None:
-                lpa = min(32.0, max(1.0, sl / sa))
-            else:
-                lpa = 1.0
-                if lines > 4:
-                    lpa_missing = True
-            eff = 1.0 / (1.0 + c["stride_penalty"] * (lpa - 1.0) / 31.0)
-            total_lines += lines
-            eff_bytes += LINE * lines / eff
-        if lpa_missing:
-            assumptions.append("dram: no simd_accesses/simd_lines for some buffer; assumed fully coalesced (1 line per SIMD access)")
+            if (_num(b, "read", f"buffers[{idx}]") or 0) > 0 and (_num(b, "write", f"buffers[{idx}]") or 0) > 0:
+                in_place = True
+            total_lines += lr + lw
+            line_waits += max(0.0, lr / max(threads, 1) - 1.0)
         traffic = LINE * total_lines
         lat = c["mem_latency_us"] if total_lines > 0 and prior_ok("dram", "mem_latency_us", what="latency floor") else 0.0
-        bd["dram"] = lat + eff_bytes / (bandwidth_gbs(traffic, c) * 1e3)
+        bd["dram"] = lat + traffic / (bandwidth_gbs(traffic, c) * 1e3)
     else:
         assumptions.append("dram: counters.buffers missing")
 
@@ -241,7 +236,14 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
             if eq is not None:
                 rate = min(c["peak_rate_gops"], ilp * c["chain_rate_gops"])
                 tp = eq / (rate * 1e3)
-                serial = (eq / max(threads, 1) / ilp) * c["latency_ns"] * 1e-3 if prior_ok("alu", "latency_ns") else 0.0
+                # serial floor: the dependent steps one thread executes, one latency each; a grid too small to fill the GPU
+                # takes this long however little work it has. Independent chains (ilp) overlap their steps, and the loads
+                # of one iteration are independent too, so a thread waits once per ilp loads.
+                steps = ((vals["fp32"] or 0) + (vals["fp16"] or 0) + (vals["conv"] or 0) + (vals["int"] or 0)
+                         + c["c_trans"] * (vals["transcendental"] or 0)) / max(threads, 1) / ilp
+                # each thread also waits for every cache line it has to fetch: the unique lines of the dispatch over its threads
+                serial = ((steps * c["latency_ns"] * 1e-3 + line_waits * c["miss_trips"] * c["mem_latency_us"])
+                          if prior_ok("alu", "latency_ns", *(("miss_trips", "mem_latency_us") if line_waits else ())) else 0.0)
                 bd["alu"] = max(tp, serial)
 
     # ---- threadgroup memory, barriers, collectives, atomics (placeholder constants until tgbar jobs are measured)
@@ -269,24 +271,27 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
 
     known = {t: v for t, v in bd.items() if v is not None}
     if known:
-        mx = max(known.values())
-        body = mx + c["overlap_leak"] * (sum(known.values()) - mx)
+        body = sum(known.values())
     else:
         body = 0.0
     lower = any(v is None for v in bd.values()) or launch is None
     body_all = body if launch is None else max(body, launch)
-    total = dispatch + body_all
+    chain = c["miss_trips"] * c["mem_latency_us"] if in_place and prior_ok("chain", "miss_trips", "mem_latency_us") else 0.0
+    total = dispatch + chain + body_all
 
     contenders = dict(known)
+    if chain:
+        contenders["chain"] = chain
     if launch is not None:
         contenders["launch"] = launch
     top, top_v = max(contenders.items(), key=lambda kv: kv[1]) if contenders else ("dispatch", 0.0)
     binding = "dispatch" if dispatch >= top_v else top
 
-    prior_terms = sorted(t for t in prior_used if t in known and known[t] > 0.01 * total)
+    known_c = {**known, "chain": chain}
+    prior_terms = sorted(t for t in prior_used if t in known_c and known_c[t] > 0.01 * total)
     for t in prior_terms:
         assumptions.append(f"{t}: uses unmeasured placeholder constants {sorted(prior_used[t])}")
-    breakdown = {"dispatch": dispatch, **bd, "launch": launch, "body": body_all if known or launch is not None else None}
+    breakdown = {"dispatch": dispatch, "chain": chain, **bd, "launch": launch, "body": body_all if known or launch is not None else None}
     return Prediction(total, breakdown, binding, lower, assumptions, prior_terms)
 
 

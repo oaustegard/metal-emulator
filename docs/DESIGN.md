@@ -385,24 +385,58 @@ returned early. Everything else is an error. A `fault` diagnostic carries
 Ground truth comes from the Mac: `validation/mac/metal_run.swift` runs a job
 file (MSL source, kernel, grid, threadgroup, input buffers) and writes output
 buffers and GPU times. The same job file runs through the emulator, so one job
-gives a functional diff and a timing point. The model predicts GPU time from the
-`checked` run's counters (bytes and cache lines per buffer, threadgroup bytes,
-barriers, collectives, threads) plus operation counts, with constants fitted to
-the M5 Max measurements of `oaustegard/experiments/metal-calib` (see
-`validation/README.md`). Operation counts come from an `ops=True` build
-(Operation counts, above); without them the ALU term is omitted and
-`assumptions` says so. The fitted constants include 1.25 µs per dispatch, ~550 GB/s
-streaming and 1.5e12 iterations/s of a dependent FMA loop. A third of the
-calibration cases are held out of the fit; erisinky kernels measured on the Mac
-are further held-out cases once measured. Acceptance: within 25% on kernels the
-fit did not see. Per-buffer counters `simd_accesses` and `simd_lines` (lines
-touched per SIMD-group access, a coalescing measure; Coalescing counters, above)
-are part of the model input and the emulator measures them; without them strided
-kernels such as the f32 matvec are underpredicted by about 35%.
-`python3 -m metalemu.timing predict --job JOB` (or `metalemu.cli predict JOB`)
-runs a job with the lines and ops counters and prints the predicted M5 Max time
-with its breakdown. `validation/README.md`
-defines the job format, the op-count convention and the fit.
+gives a functional diff and a timing point. The model predicts the GPU time of
+one dispatch from the `checked` run's counters (threads, threadgroups, unique
+128-byte lines read and written per buffer, threadgroup bytes, barriers,
+collectives) plus operation counts from an `ops=True` build (Operation counts,
+above); without op counts the ALU term is omitted and `assumptions` says so.
+Times in microseconds:
+
+```
+total = dispatch + chain + max(launch, body)
+body  = dram + alu + tg_memory + barriers + collectives + atomics
+dram  = mem_latency + 128 * lines / bandwidth(128 * lines)
+alu   = max(throughput, serial)
+```
+
+- `dispatch`: fixed cost of one dispatch. `launch`: threadgroups times the
+  front-end cost per group, a floor under kernels with many small groups.
+- `bandwidth(S)` falls from the system-level-cache rate to the DRAM rate as the
+  traffic S grows past a cache size (`cache_s0`, sharpness `cache_p`).
+- `throughput`: op count, weighted by kind, over the rate the GPU sustains when
+  full: `min(peak, ilp * chain)`; `ilp` is the independent dependency chains a
+  thread runs.
+- `serial`: what one thread cannot skip however empty the GPU is. A thread's
+  dependent instruction steps (`ops / threads / ilp`) take one `latency` each,
+  and for every cache line it fetches after the first of a buffer it waits
+  `miss_trips` memory round trips. A grid too small to fill the GPU takes
+  `serial`; a full one takes `throughput`; the crossing is where the time per
+  thread stops being flat.
+- The terms of `body` add: a thread alternates between waiting for memory and
+  computing, and in the measured kernels nothing overlaps the two. The f32
+  matvec, where each thread walks 127 lines of its own row, is the case: its
+  time is the serial walk plus the streaming time.
+- `chain`: `miss_trips * mem_latency`, charged when a buffer is both read and
+  written, because the next dispatch then loads what this one stored.
+  Over-charges a kernel that writes elsewhere in the buffer than it reads.
+
+Every constant lives in `metalemu/timing_constants.json` with a unit, a status
+(`fitted`, `derived` or `prior`), its provenance and the hardware quantity it
+stands for. The constants are fitted to the calib and sweep jobs measured on
+the M5 Max (two idle-GPU runs of the same 79 jobs); the threadgroup-memory,
+barrier, collective, atomic, `c_fp16`, `c_trans`, `mem_latency` and
+`miss_trips` constants have no data behind them and stay priors, which a
+prediction names. About half the cases are held out of the fit by a rule fixed
+before fitting; the stricter test is leave-one-family-out (fit on every other
+family, predict this one), generated into `validation/README.md` with the
+per-case table. Acceptance: leave-one-family-out median error under 25% in
+every family. `python3 -m metalemu.timing predict --job JOB` (or
+`metalemu.cli predict JOB`) runs a job with the lines and ops counters and
+prints the predicted M5 Max time with its breakdown. `validation/README.md`
+defines the job format, the op-count convention and the fit. The jobs in
+`validation/jobs/sweep2` are the next measurements: they separate the memory
+round trip from the dispatch floor and the dependent-step time from the wait
+for a line.
 
 ## Work packages
 
