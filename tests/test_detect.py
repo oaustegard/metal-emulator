@@ -209,8 +209,8 @@ def test_report_matches_schema(run, scenario):
 
 
 def _plain(b):
-    """a buffer counter without the coalescing keys (tests/test_counters.py covers those)"""
-    return {k: v for k, v in b.items() if not k.startswith("simd_")}
+    """a buffer counter without the coalescing and span keys (tests/test_counters.py covers those)"""
+    return {k: v for k, v in b.items() if not k.startswith(("simd_", "span_"))}
 
 
 def test_report_envelope_merges_scheduler_counters(run):

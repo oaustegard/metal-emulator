@@ -36,11 +36,16 @@ Model (all times in microseconds)
           bandwidth(S) falls from bw_cache to bw_dram as the traffic S = 128 * unique lines grows past cache_s0
   alu   = max(throughput, serial)
           throughput = ops_eq / min(peak, ilp * chain_rate)           (ops_eq weighs op kinds; a GPU full of threads)
-          serial     = steps * latency + load_waits * l1 + line_waits * mem_latency      (what one thread cannot skip)
+          serial     = steps * latency + load_waits * l1 + sum over buffers of line_waits_b * miss_latency(span_b)   (what one thread cannot skip)
           steps      = dependent instruction steps per thread = (fp32 + fp16 + int + c_trans * transcendental) / threads / ilp
                        (an independent chain overlaps the others; a half<->float conversion is no step: it rides on its load or arithmetic op)
           load_waits = times a thread stalls for a load that hits the L1 = loads / threads / lilp (loads in flight together)
           line_waits = cache lines one thread fetches one after another: for each buffer, lines_read / threads - 1 (not below 0)
+          span_b     = address span of the lines read from the buffer (counters span_lines_read * 128; lines_read * 128 when absent)
+          miss_latency(S) = mem_latency + (slc_latency - mem_latency) * past(S, l2_cap) + (dram_latency - slc_latency) * past(S, slc_cap)
+                            + tlb_latency * past(S, tlb_reach)          past(S, C) = 1 / (1 + (C / S) ** EDGE_P)
+                          the wait for a line of a working set of S bytes: the L2, then the system-level cache, then DRAM, plus the
+                          page-walk cost of a working set beyond what the TLBs map
           A grid too small to fill the GPU takes `serial` however little work it holds; a full one takes `throughput`.
   chain = chain_us when a buffer is both read and written: the next dispatch loads what this one stored
   launch = threadgroups * tg_launch_ns   (a front-end limit that does not overlap with the rest)
@@ -59,6 +64,8 @@ from pathlib import Path
 
 CONSTANTS_PATH = Path(__file__).with_name("timing_constants.json")
 LINE = 128                        # bytes per cache line the counters use
+EDGE_P = 4.0                      # sharpness of a capacity edge in miss_latency (a working set leaves a cache over about one octave)
+MISS_CONSTS = ("mem_latency_us", "slc_latency_us", "dram_latency_us", "tlb_latency_us", "l2_cap_mb", "slc_cap_mb", "tlb_reach_mb")
 TERMS = ("dram", "alu", "tg_memory", "barriers", "collectives", "atomics")
 OP_KEYS = ("fp32", "fp16", "conv", "int", "transcendental")
 EXTRA_OP_KEYS = ("ilp", "lilp", "loads")     # not summed into the arithmetic: parallelism of the thread, and its load count
@@ -137,6 +144,21 @@ def bandwidth_gbs(traffic_bytes: float, c: Constants) -> float:
     return lo + (hi - lo) / (1.0 + x ** c["cache_p"])
 
 
+def past(size: float, cap: float) -> float:
+    """0 well below `cap`, 1 well above: how far a working set of `size` bytes is past a capacity of `cap` bytes."""
+    return 1.0 / (1.0 + (cap / max(size, 1.0)) ** EDGE_P)
+
+
+def miss_latency_us(span_bytes: float, c: Constants) -> float:
+    """Wait in us for one cache line of a working set whose address span is `span_bytes`, fetched by a thread
+    that cannot run ahead: the latency of the level that holds the working set, plus the TLB term."""
+    mb = 2**20
+    return (c["mem_latency_us"]
+            + (c["slc_latency_us"] - c["mem_latency_us"]) * past(span_bytes, c["l2_cap_mb"] * mb)
+            + (c["dram_latency_us"] - c["slc_latency_us"]) * past(span_bytes, c["slc_cap_mb"] * mb)
+            + c["tlb_latency_us"] * past(span_bytes, c["tlb_reach_mb"] * mb))
+
+
 def _counters(report: dict) -> dict:
     return report["counters"] if "counters" in report else report
 
@@ -199,7 +221,7 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
 
     # ---- DRAM
     total_lines = 0.0
-    line_waits = 0.0                         # lines a thread fetches one after the other, beyond the first of each buffer
+    line_wait_us = 0.0                       # time a thread waits for the lines it fetches one after the other, beyond the first of each buffer
     in_place = False                         # a buffer the dispatch both reads and writes: the next dispatch reads what this one stored
     bufs = k.get("buffers")
     if isinstance(bufs, dict) and bufs:
@@ -210,7 +232,10 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
             if (_num(b, "read", f"buffers[{idx}]") or 0) > 0 and (_num(b, "write", f"buffers[{idx}]") or 0) > 0:
                 in_place = True
             total_lines += lr + lw
-            line_waits += max(0.0, lr / max(threads, 1) - 1.0)
+            waits = max(0.0, lr / max(threads, 1) - 1.0)
+            if waits:
+                span = _num(b, "span_lines_read", f"buffers[{idx}]")
+                line_wait_us += waits * miss_latency_us(LINE * (lr if span is None else span), c)
         traffic = LINE * total_lines
         lat = c["mem_latency_us"] if total_lines > 0 and prior_ok("dram", "mem_latency_us", what="latency floor") else 0.0
         bd["dram"] = lat + traffic / (bandwidth_gbs(traffic, c) * 1e3)
@@ -257,8 +282,8 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
                     assumptions.append("alu: no load count in ops; the wait for L1 loads is omitted")
                     lower_alu = True
                 load_waits = (loads or 0.0) / max(threads, 1) / lilp
-                serial = ((steps * c["latency_ns"] * 1e-3 + load_waits * c["l1_ns"] * 1e-3 + line_waits * c["mem_latency_us"])
-                          if prior_ok("alu", "latency_ns", "l1_ns", *(("mem_latency_us",) if line_waits else ())) else 0.0)
+                serial = ((steps * c["latency_ns"] * 1e-3 + load_waits * c["l1_ns"] * 1e-3 + line_wait_us)
+                          if prior_ok("alu", "latency_ns", "l1_ns", *(MISS_CONSTS if line_wait_us else ())) else 0.0)
                 bd["alu"] = max(tp, serial)
 
     # ---- threadgroup memory, barriers, collectives, atomics (placeholder constants until tgbar jobs are measured)

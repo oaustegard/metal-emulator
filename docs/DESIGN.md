@@ -291,7 +291,8 @@ The runtime library builds the report as JSON; `host.py` parses it into
 `Report`. `grid` counts threadgroups; `offset` is the byte offset into the
 buffer or arena; `count` is how many instances the diagnostic stands for;
 `tg_alloc` counts `rt::tg_alloc` calls summed over all threads; `lines_*` count distinct
-128-byte lines; `other_pc` is the PC of the second access of a race (`site_pc`
+128-byte lines; `span_lines_read` is the address span of the lines read, from the lowest to
+the highest, in lines (a scattered read of a large buffer has few `lines_read` and a large span); `other_pc` is the PC of the second access of a race (`site_pc`
 is the first). `counters.buffers`, `counters.tg_bytes`, `tg_simd_accesses`,
 `tg_bank_conflicts` and `simd_table_overflows` appear only when the `lines` check
 (`MSL_TRACE_LINES`) is on; `counters.ops` only for a module built with `ops=True`
@@ -307,7 +308,7 @@ is the first). `counters.buffers`, `counters.tg_bytes`, `tg_simd_accesses`,
               "tg_bytes": {"read": 0, "write": 0}, "tg_alloc": 1024,
               "tg_simd_accesses": 0, "tg_bank_conflicts": 0, "simd_table_overflows": 0,
               "buffers": {"0": {"read": 4096, "write": 0, "lines_read": 32, "lines_written": 0,
-                                "simd_accesses": 32, "simd_lines": 32}},
+                                "span_lines_read": 32, "simd_accesses": 32, "simd_lines": 32}},
               "ops": {"fp32": 1024, "fp16": 0, "fma": 0, "conv": 0, "int": 3072, "transcendental": 0,
                       "loads": 2048, "stores": 1024, "per_thread": {"fp32": 1.0, "int": 3.0}}}}
 ```
@@ -399,7 +400,7 @@ total  = dispatch + chain + max(launch, body)
 body   = dram + alu + tg_memory + barriers + collectives + atomics
 dram   = mem_latency + 128 * lines / bandwidth(128 * lines)
 alu    = max(throughput, serial)
-serial = steps * latency + load_waits * l1 + line_waits * mem_latency
+serial = steps * latency + load_waits * l1 + sum over buffers of line_waits * miss_latency(span)
 ```
 
 - `dispatch`: fixed cost of one dispatch. `launch`: threadgroups times the
@@ -424,7 +425,27 @@ serial = steps * latency + load_waits * l1 + line_waits * mem_latency
     chase, whose every load needs the one before). `loads` is counted by the
     emulator; `ilp` and `lilp` are inputs it cannot measure.
   - `line_waits` is, per buffer, the lines each thread fetches beyond its first
-    (`lines_read / threads - 1`, not below 0); each costs `mem_latency`.
+    (`lines_read / threads - 1`, not below 0); each costs `miss_latency(span)`,
+    where `span` is the buffer's `span_lines_read * 128` bytes (`lines_read * 128`
+    when the counter is absent): the address range of what is read, which is
+    the working set a scattered walk keeps cycling through.
+  - `miss_latency(S)` is the wait for one line of a working set of S bytes. It
+    steps up at each capacity, with `past(S, C) = 1 / (1 + (C / S)^4)` going from
+    0 well below C to 1 well above (a working set leaves a cache over about an
+    octave):
+
+    ```
+    miss_latency(S) = mem_latency
+                    + (slc_latency  - mem_latency) * past(S, l2_cap)
+                    + (dram_latency - slc_latency) * past(S, slc_cap)
+                    + tlb_latency                  * past(S, tlb_reach)
+    ```
+
+    `mem_latency` is the wait while the L1 or L2 holds the working set;
+    `l2_cap` the GPU L2 capacity, past which the system-level cache serves it
+    (`slc_latency`); `slc_cap` that cache's capacity, past which DRAM does
+    (`dram_latency`); `tlb_reach` the footprint the TLBs map, past which each
+    random access also pays a page walk (`tlb_latency`).
 - Which of `throughput` and `serial` binds depends on the grid. With few
   threads, `serial` binds and the time per thread is flat: more threads cost
   nothing, because the GPU is not full. Once there are enough threads to fill
@@ -442,50 +463,64 @@ serial = steps * latency + load_waits * l1 + line_waits * mem_latency
 
 Every constant lives in `metalemu/timing_constants.json` with a unit, a status
 (`fitted`, `derived` or `prior`), its provenance and the hardware quantity it
-stands for. The constants are fitted to the calib, sweep and sweep2 jobs
+stands for. The constants are fitted to the calib, sweep, sweep2 and sweep3 jobs
 (`validation/jobs/calib`, 38 jobs ported from metal-calib;
 `validation/jobs/sweep`, 41 jobs that vary size and thread count, together the
-79 jobs of the root batch `validation/jobs/batch.json`; and
-`validation/jobs/sweep2`, 8 jobs that isolate one term each) measured on the M5
-Max with an idle GPU in three runs: `validation/results/2026-12-12-m5max`,
-`validation/results/2026-12-13-m5max-bridge` (both the root batch) and
-`validation/results/2026-12-13-m5max-sweep2`. 85 jobs are timing cases:
+79 jobs of the root batch `validation/jobs/batch.json`;
+`validation/jobs/sweep2`, 8 jobs that isolate one term each; and
+`validation/jobs/sweep3`, 6 random-order pointer chases from 16 KB to 2 GB)
+measured on the M5 Max with an idle GPU in four runs:
+`validation/results/2026-12-12-m5max`, `validation/results/2026-12-13-m5max-bridge`
+(both the root batch), `validation/results/2026-12-13-m5max-sweep2` and
+`validation/results/2026-12-13-m5max-sweep3`. 91 jobs are timing cases:
 `calib_fill_f32` and `calib_fill_f16` only check outputs and have no timing
 family. The measured values, in the units of the table below:
 
 | constant | value | what fixes it |
 |---|---|---|
 | `latency` | 7.2 ns | the loop-carried path of `alu_f32` is 2 steps, and `alu2_f32` (two dependent multiply-adds per iteration) takes the same 13.9 ns per iteration (4096 iterations in 56.8 us), so a dependent multiply-add hides under the loop control; the bound is 13.9 / 2 = 6.9 ns |
-| `l1` | 22 ns | one L1 chase step takes 36.4 ns, 3 dependent integer steps of it, so a hit costs about 15 ns; `matvec_reread_f32` takes 48.7 ns per iteration, 3.5 steps of it, so about 23 ns; the fit sits between |
-| `mem_latency` | 56 ns | a chase beyond the L1 costs 65 ns more per line wait: (407.8 - 149.0) us / (4095 - 127) waits |
+| `l1` | 18 ns | one L1 chase step takes 36.4 ns, 3 dependent integer steps of it, so a hit costs about 15 ns; `matvec_reread_f32` takes 48.7 ns per iteration, 3.5 steps of it, so about 23 ns; the fit sits between |
+| `mem_latency` | 10 ns | a working set the L1 or L2 holds: the 16 KB chases of sweep2 and sweep3 cost almost nothing beyond the L1 hit |
+| `l2_cap`, `slc_latency` | 0.48 MB, 102 ns | the 512 KB chases of sweep2 cost 65 ns more per line wait than the 16 KB one; the 1 MB chase of sweep3 133 ns per load in all |
+| `slc_cap`, `dram_latency` | 3.5 MB, 303 ns | 16 MB chase: 347 ns per load, 128 MB: 450 ns |
+| `tlb_reach`, `tlb_latency` | 166 MB, 346 ns | 512 MB: 671 ns per load, 2 GB: 719 ns; the 128 MB to 512 MB step is the page walk, and 2 GB adds 7% more |
 | `chain_us` | 1.3 us | `calib_tiny` (2.17 us, the mean of its two runs) against `sweep2_tiny_copy` (0.99 us): 1.18 us for loading what the last dispatch stored |
-| `dispatch` | 0.63 us | `sweep2_tiny_store`, which loads nothing from a device buffer, takes 0.81 us in all |
+| `dispatch` | 0.71 us | `sweep2_tiny_store`, which loads nothing from a device buffer, takes 0.81 us in all |
 
-`mem_latency` is the latency of a line the L2 or system-level cache holds, not
-of DRAM: the 16 MB and 512 MB chases of `sweep2` both walk 4096 lines (512 KB)
-with a 128-byte stride, the same lines in every dispatch, and take the same
-100 ns per load. A line wait has no multiplier (round trips per miss): fitted as
-a free constant it leaves the error unchanged (sum of squared log errors 0.5902
-against 0.5901) and only trades against `mem_latency`, whose product stays fixed.
+The capacity constants are the sizes at which the measured latency changes,
+not datasheet values: with six footprints and a smooth edge, the fitted
+`l2_cap` and `slc_cap` are better read as where the curve bends than as the
+capacities of the two caches, and a kernel with a working set near them
+is predicted less well than one far from them. The 16 MB and 512 MB chases of
+`sweep2` both walk 4096 lines (512 KB) with a 128-byte stride, the same lines in
+every dispatch, and take the same 100 ns per load: their span is 512 KB, and
+the `sweep3` chases span the whole buffer. A line wait has no multiplier (round
+trips per miss): fitted as a free constant it leaves the error unchanged and
+only trades against the latencies.
 
 The threadgroup-memory, barrier, collective, atomic, `c_fp16` and `c_trans`
 constants have no data behind them and stay priors, which a prediction names.
 27 of the 77 calib and sweep cases are held out of the fit by a rule fixed
-before fitting (about a third); the 8 sweep2 cases are all in-sample, each being
-the one measurement of its constant. The stricter test is leave-one-family-out
-(fit on every other family, predict this one), generated into
-`validation/README.md` with the per-case table. The sweep2 families are not left
-out, since nothing else measures what they measure.
+before fitting (about a third); the 8 sweep2 and 6 sweep3 cases are all
+in-sample, each being the one measurement of its constants. The stricter test is
+leave-one-family-out (fit on every other family, predict this one), generated
+into `validation/README.md` with the per-case table. The sweep2 and sweep3
+families are not left out, since nothing else measures what they measure.
 
 Acceptance: leave-one-family-out median error under 25% in every family. Result,
-fitting each Mac run of the root batch together with the sweep2 run: ten of the
-eleven families meet it on the 2026-12-13 bridge run (worst: `dispatch` 24.1%, then
-`matvec_f16` 16.9%) and ten on the 2026-12-12 run (worst of those: `triad` 15.1%).
-The `dispatch` family misses on the 2026-12-12 run (48.2%) and on both runs
-together (38.5%). It is the single case `calib_tiny`, the only case that loads
-what the last dispatch stored, so `chain_us` rests on it alone; leaving it out
-leaves `chain_us` at its generic starting value, and the case measured 1.76 us in
-one run and 2.58 us in the other.
+fitting the 2026-12-13 bridge run together with the sweep2 run: all eleven
+families meet it (worst: `dispatch` 23.6%, then `sweep_matvec` 18.9% and
+`matvec_f16` 13.4%). The `dispatch` family is the single case `calib_tiny`, the
+only case that loads what the last dispatch stored, so `chain_us` rests on it
+alone; leaving it out leaves `chain_us` at its generic starting value, and the
+case measured 1.76 us in one run and 2.58 us in the other. It misses on the
+2026-12-12 run with the sweep2 run (47.8%, the other ten under 22%) and on the
+bridge run with sweep2 and sweep3 together (33.3%).
+
+The sweep3 chases are predicted within 4% each in-sample (table in
+`validation/README.md`). Fitting without the 2 GB chase and predicting it gives
+1381 us against 1473 us measured (-6.2%): the TLB term saturates, so the
+plateau between 512 MB and 2 GB comes out of the fit of the smaller sizes.
 
 `python3 -m metalemu.timing predict REPORT.json` predicts from a report that
 `run_emulator.py` wrote (add `--ops OPS.json` for op counts kept separately);

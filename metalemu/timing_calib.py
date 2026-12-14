@@ -3,7 +3,7 @@
     python3 -m metalemu.timing fit [--runs metal.json metal-rerun.json] [--counters DIR]
                                    [--jobs validation/jobs] [--write] [--report validation/README.md]
 
-Cases are the calib, sweep and sweep2 jobs (validation/jobs/{calib,sweep,sweep2}) that have a measured GPU time. Their counters come
+Cases are the calib, sweep, sweep2 and sweep3 jobs (validation/jobs/{calib,sweep,sweep2,sweep3}) that have a measured GPU time. Their counters come
 from an emulator run when --counters DIR holds <job>/report.json, and otherwise from `analytic()`:
 the kernels are simple enough that the bytes, lines and operations each touches are known exactly
 from the job file. Times come from the Mac: results.json files written by validation/mac/metal_run.swift.
@@ -40,8 +40,9 @@ import gen_jobs as gj  # noqa: E402
 
 DEFAULT_RUNS = [VALIDATION / "results" / "2026-12-12-m5max" / "results.json",
                 VALIDATION / "results" / "2026-12-13-m5max-bridge" / "results.json",
-                VALIDATION / "results" / "2026-12-13-m5max-sweep2" / "results.json"]
-DEFAULT_JOBS = [gj.JOBS_DIR, gj.JOBS_DIR / "sweep2"]    # the root batch (calib, sweep) and the sweep2 set, which has its own batch
+                VALIDATION / "results" / "2026-12-13-m5max-sweep2" / "results.json",
+                VALIDATION / "results" / "2026-12-13-m5max-sweep3" / "results.json"]
+DEFAULT_JOBS = [gj.JOBS_DIR, gj.JOBS_DIR / "sweep2", gj.JOBS_DIR / "sweep3"]    # the root batch (calib, sweep), and the sweep2 and sweep3 sets, which have their own batches
 HOLDOUT_RULE = ("Within each family of cases, ordered by size (copy and triad: MB per buffer; threadgroup sweeps: threads "
                 "per group; matvec: token columns; sweeps: log2 size), the cases at positions 1, 4, 7, ... (0-based) are held "
                 "out; the rest are in-sample. The rule was fixed before any fit. The first case of every family is "
@@ -247,6 +248,9 @@ def family_of(job: dict):
         if k == "matvec":
             return "sweep2_matvec", 0
         return None
+    s3 = meta.get("sweep3")
+    if s3:
+        return "sweep3_chase", s3["bytes"]
     s = meta.get("sweep")
     if s:
         if s["kernel"] == "copy_f32":
@@ -283,7 +287,11 @@ def load_cases(runs=None, jobs_dir=None, counters_dir=None) -> list[Case]:
         times = [t for t in (run_time(d, job) for d in docs) if t is not None]
         if not times:
             continue
-        counters, ops = analytic(job)
+        try:
+            counters, ops = analytic(job)
+        except (ValueError, TypeError, KeyError):   # a kernel without analytic counters (sweep3's LCG chase): only an emulator run supplies them
+            counters, ops = None, ({"ilp": 1.75, "lilp": 1} if job["kernel"] == "chase_lcg" else {})
+            # chase_lcg: 7 int ops per step (mul, add, add, and, the loop counter and its compare, the index) over a critical path of 4 (mul, add, add of the load, and)
         src = "analytic"
         if counters_dir:
             f = Path(counters_dir) / job["name"] / "report.json"
@@ -293,6 +301,8 @@ def load_cases(runs=None, jobs_dir=None, counters_dir=None) -> list[Case]:
                     # measured by the ops=True build; `ilp` and `lilp` (independent chains, loads in flight per thread) cannot be measured, so they stay hand-set
                     ops = T.ops_from_counters(counters["ops"], ops.get("ilp"), ops.get("lilp"))
                     src = "emulator+ops"
+        if counters is None:
+            continue
         cases.append(Case(job["name"], fam[0], fam[1], job, counters, ops, times, src))
     # a family's rank: its position by `order`; the same measurement serves duplicate jobs once
     by_family: dict = {}
@@ -302,7 +312,7 @@ def load_cases(runs=None, jobs_dir=None, counters_dir=None) -> list[Case]:
         cs.sort(key=lambda c: c.order)
         for i, c in enumerate(cs):
             c.rank = i
-            c.holdout = i % 3 == 1 and not fam.startswith("sweep2")   # every sweep2 case is in-sample: each exists to fix a constant
+            c.holdout = i % 3 == 1 and not fam.startswith(("sweep2", "sweep3"))   # every sweep2 and sweep3 case is in-sample: each exists to fix a constant
     return sorted(cases, key=lambda c: (list(by_family).index(c.family), c.rank))
 
 
@@ -353,7 +363,25 @@ INITIAL = [
      'extra time of a dispatch that loads what the previous dispatch of the pass stored (a read-after-write across dispatches)'),
     ('mem_latency_us', 0.1, 'us',
      'generic starting value, not read from the measurements',
-     'wait for one cache line a thread fetches after its first (a dependent load that misses the L1 in a walk the hardware does not run ahead of), and the floor a dispatch that touches memory pays once'),
+     'wait for one cache line of a working set the L2 holds, fetched by a thread that cannot run ahead (a dependent load that misses the L1); also the floor a dispatch that touches memory pays once'),
+    ('l2_cap_mb', 2.0, 'MB',
+     'generic starting value: a GPU L2 is some MB',
+     'capacity of the GPU L2: a working set past it is served by the system-level cache'),
+    ('slc_latency_us', 0.2, 'us',
+     'generic starting value, not read from the measurements',
+     'wait for one cache line of a working set the system-level cache holds (past the L2)'),
+    ('slc_cap_mb', 48.0, 'MB',
+     'generic starting value: Max-class Apple chips carry a system-level cache of a few tens of MB',
+     'capacity of the system-level cache: a working set past it is served by DRAM'),
+    ('dram_latency_us', 0.4, 'us',
+     'generic starting value, not read from the measurements',
+     'wait for one cache line from DRAM when the TLB still maps the working set'),
+    ('tlb_reach_mb', 256.0, 'MB',
+     'generic starting value, not read from the measurements',
+     'working set the TLBs map: past it each random access also pays a page walk'),
+    ('tlb_latency_us', 0.2, 'us',
+     'generic starting value, not read from the measurements',
+     'extra wait of a line whose page the TLBs do not map (the page-walk cost), reached once the working set is far past tlb_reach_mb'),
     ('latency_ns', 5.0, 'ns',
      'generic starting value: a dependent ALU instruction takes a handful of cycles at a GPU clock near 1.4 GHz',
      'time of one dependent instruction step in a thread (one op of the critical path, loop control included)'),
@@ -389,13 +417,15 @@ def initial_constants() -> T.Constants:
 
 
 FREE = ["t_dispatch_us", "bw_dram_gbs", "bw_cache_gbs", "cache_s0_mb", "cache_p", "tg_launch_ns",
-        "chain_rate_gops", "peak_rate_gops", "c_fp16", "c_conv", "c_int", "latency_ns", "l1_ns", "chain_us", "mem_latency_us"]
+        "chain_rate_gops", "peak_rate_gops", "c_fp16", "c_conv", "c_int", "latency_ns", "l1_ns", "chain_us", "mem_latency_us",
+        "l2_cap_mb", "slc_latency_us", "slc_cap_mb", "dram_latency_us", "tlb_reach_mb", "tlb_latency_us"]
 # Only the sweep jobs (grids too small to fill the GPU) show the serial floor; without sweep cases they keep their starting value.
 SWEEP_ONLY = {"latency_ns", "l1_ns"}
 BOUNDS = {"t_dispatch_us": (0.2, 10), "bw_dram_gbs": (50, 2000), "bw_cache_gbs": (100, 5000), "cache_s0_mb": (1, 512),
           "cache_p": (1, 12), "tg_launch_ns": (0.01, 50), "chain_rate_gops": (100, 1e5),
           "peak_rate_gops": (100, 1e6), "c_fp16": (0.1, 10), "c_conv": (0.1, 20), "c_int": (0.2, 5),
-          "mem_latency_us": (0.01, 20), "chain_us": (0.01, 20), "latency_ns": (0.1, 100), "l1_ns": (0.1, 500)}
+          "mem_latency_us": (0.001, 20), "l2_cap_mb": (0.05, 64), "slc_latency_us": (0.01, 20), "slc_cap_mb": (1, 1024),
+          "dram_latency_us": (0.01, 20), "tlb_reach_mb": (4, 8192), "tlb_latency_us": (0.001, 20), "chain_us": (0.01, 20), "latency_ns": (0.1, 100), "l1_ns": (0.1, 500)}
 
 
 def predict_case(c: Case, consts: T.Constants, use_priors=True) -> float:
@@ -477,7 +507,7 @@ def apply_provenance(consts: T.Constants, moved: list[str], cases: list[Case], r
     for n in moved:
         e = doc["constants"][n]
         e["status"] = "fitted"
-        e["provenance"] = (f"fitted by `python3 -m metalemu.timing fit` on {ntrain} in-sample cases (calib, sweep and sweep2 jobs), runs {src} "
+        e["provenance"] = (f"fitted by `python3 -m metalemu.timing fit` on {ntrain} in-sample cases (calib, sweep, sweep2 and sweep3 jobs), runs {src} "
                            f"(M5 Max); {e.get('role', '')}").strip().rstrip(";")
     doc["fit"] = {"date": date, "runs": [_run_label(r) for r in runs], "cases": len(cases), "in_sample": ntrain,
                   "held_out": len(cases) - ntrain, "holdout_rule": HOLDOUT_RULE, "counters": sorted({c.counters_source for c in cases})}
@@ -493,11 +523,11 @@ NEUTRAL = {"tg_launch_ns": 1.0, "c_fp16": 1.0, "c_conv": 1.0, "c_int": 1.0, "pea
 
 def leave_family_out(cases: list[Case], consts: T.Constants | None = None) -> list[dict]:
     """For each family: fit on every other family (all their cases, held-out ones included), predict this one.
-    A much harder test than the neighbour hold-out: the family's own constants are never seen. The sweep2 families are not
+    A much harder test than the neighbour hold-out: the family's own constants are never seen. The sweep2 and sweep3 families are not
     left out: each is the only data for the constants it measures, so leaving it out predicts nothing; they stay in the training set."""
     start = initial_constants().with_values(**NEUTRAL)   # the same starting values as every fit, so nothing fitted to the left-out family leaks in
     global _LOFO_CTX
-    fams = [f for f in dict.fromkeys(c.family for c in cases) if not f.startswith("sweep2")]
+    fams = [f for f in dict.fromkeys(c.family for c in cases) if not f.startswith(("sweep2", "sweep3"))]
     _LOFO_CTX = (cases, start)
     try:
         import multiprocessing as mp
@@ -520,6 +550,24 @@ def _lofo_one(fam: str) -> dict:
 
 
 LOFO_STARTS = 3
+HELD_OUT_JOB = "sweep3_chase_2gb"       # the case predicted from a fit that never saw it (the footprint beyond every other measurement)
+
+
+def hold_out_job(cases: list[Case], name: str = HELD_OUT_JOB) -> dict | None:
+    """Fit from the initial constants on every case but `name` (the other held-out cases stay held out) and predict `name`."""
+    target = next((c for c in cases if c.name == name), None)
+    if target is None:
+        return None
+    cs = [replace(c, holdout=True) if c.name == name else c for c in cases]
+    fitted, moved = fit(cs, initial_constants())
+    p = T.predict(target.counters, target.ops, fitted).total_us
+    return {"case": name, "meas": target.meas, "pred": p, "err": p / target.meas - 1.0,
+            "tlb_reach_mb": fitted["tlb_reach_mb"], "tlb_latency_us": fitted["tlb_latency_us"], "dram_latency_us": fitted["dram_latency_us"]}
+
+
+def format_hold_out(h: dict) -> str:
+    return (f"{h['case']} predicted from a fit that never saw it: {h['pred']:.1f} us against {h['meas']:.1f} us measured ({h['err'] * 100:+.1f}%) "
+            f"(that fit: dram_latency {h['dram_latency_us'] * 1e3:.0f} ns, tlb_latency {h['tlb_latency_us'] * 1e3:.0f} ns, tlb_reach {h['tlb_reach_mb']:.0f} MB)")
 
 
 def format_lofo(rows: list[dict]) -> str:
@@ -586,7 +634,7 @@ def _outlier_note(rows: list[dict]) -> str:
 
 
 def readme_block(rows: list[dict], s: dict, consts: T.Constants, runs, naive: dict, lofo: list[dict] | None = None,
-                 sources=("analytic",)) -> str:
+                 sources=("analytic",), held: dict | None = None) -> str:
     """The generated section of validation/README.md. ``sources``: the counters_source values of the cases."""
     if set(sources) == {"emulator+ops"}:
         how = ("Counters and op counts are measured by the emulator (`run_emulator.py --ops`, stored in `validation/data/calib-counters`, "
@@ -596,7 +644,7 @@ def readme_block(rows: list[dict], s: dict, consts: T.Constants, runs, naive: di
     else:
         how = f"Counters come from {', '.join(sorted(sources))}."
     lines = [REPORT_BEGIN, "", f"Runs fitted against (directories under `validation/results/`): {', '.join(_run_label(r) for r in runs)} "
-             f"(calib, sweep and sweep2 jobs, M5 Max, macOS 27.2.1). The constants are fitted on all of these runs together, and the `measured us` "
+             f"(calib, sweep, sweep2 and sweep3 jobs, M5 Max, macOS 27.2.1). The constants are fitted on all of these runs together, and the `measured us` "
              f"column is the mean of the median GPU times of the runs. "
              f"{len(rows)} cases: {s['in_sample']['n']} in-sample, {s['held_out']['n']} held out. The jobs without a timing case are the "
              f"two `calib_fill` jobs, which only check outputs. {how}", "",
@@ -605,8 +653,9 @@ def readme_block(rows: list[dict], s: dict, consts: T.Constants, runs, naive: di
                 "```", format_lofo(lofo), "```", "",
                 "In the last column, a fit that leaves a family out sets the constants only that family determines (the ones listed in "
                 "`NEUTRAL` in `metalemu/timing_calib.py`) to a neutral value, because no other family fixes them. The column names those "
-                "that stayed at the neutral value in that fit; `-` means none did. The sweep2 families are not left out: each is the only data "
+                "that stayed at the neutral value in that fit; `-` means none did. The sweep2 and sweep3 families are not left out: each is the only data "
                 "for the constants it measures, so predicting it from the rest would test nothing; they stay in every fit.", ""] if lofo else []),
+             *([f"Held-out job: {format_hold_out(held)}.", ""] if held else []),
              f"Naive roofline for the f32 matvec at 1 column (unique bytes / {consts['bw_dram_gbs']:.0f} GB/s, the fitted `bw_dram_gbs` in `metalemu/timing_constants.json`): "
              f"{naive['roofline_us']:.0f} us predicted against {naive['measured_us']:.0f} us measured "
              f"({naive['roofline_err'] * 100:+.0f}%). The model gives {naive['model_us']:.0f} us ({naive['model_err'] * 100:+.0f}%): "
@@ -667,6 +716,9 @@ def main(argv=None) -> int:
     print(format_summary(s))
     lofo = leave_family_out(cases, fitted)
     print("\n" + format_lofo(lofo))
+    held = hold_out_job(cases)
+    if held:
+        print("\n" + format_hold_out(held))
     if moved:
         print("\nfitted constants: " + ", ".join(f"{n}={fitted[n]:.4g}" for n in moved))
     if args.write:
@@ -674,7 +726,7 @@ def main(argv=None) -> int:
         print(f"wrote {args.constants or T.CONSTANTS_PATH}")
     if args.report:
         write_report(Path(args.report), readme_block(rows, s, fitted, args.runs, naive_matvec(cases, fitted), lofo,
-                                                     sorted({c.counters_source for c in cases})))
+                                                     sorted({c.counters_source for c in cases}), held))
         print(f"wrote the fit report into {args.report}")
     return 0
 

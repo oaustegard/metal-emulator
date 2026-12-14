@@ -86,6 +86,20 @@ def test_distinct_lines_are_per_instruction_not_per_buffer(lib):
     assert c["lines_read"] == 1 and c["simd_lines"] == 8
 
 
+def test_the_read_span_is_the_address_range_of_the_lines_read(lib):
+    # unit_stride: 256 threads read 1 KB from the start of the buffer, 8 lines, a span of 8 lines
+    c = run(lib, "unit_stride").counters["buffers"]["0"]
+    assert c["span_lines_read"] == c["lines_read"] == 8
+    # stride32: one line per lane, 256 lines with no gaps; a span is never below the distinct lines
+    c = run(lib, "stride32").counters["buffers"]["0"]
+    assert c["span_lines_read"] == c["lines_read"] == 256
+    # stride2 reads every line of its 2 KB range; broadcast reads one line, a span of 1
+    assert run(lib, "broadcast").counters["buffers"]["0"]["span_lines_read"] == 1
+    # a buffer that is only written has no read span
+    c = run(lib, "unit_stride").counters["buffers"]["1"]
+    assert c["span_lines_read"] == 0 and c["lines_written"] == 8
+
+
 def test_the_counters_need_the_lines_check(lib):
     r = run(lib, "unit_stride", checks="bounds")
     assert "buffers" not in r.counters and "tg_simd_accesses" not in r.counters

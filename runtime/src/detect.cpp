@@ -2001,12 +2001,22 @@ void end_dispatch(const std::string& counters_json) {
                 for (uint64_t k = 0; s.lr && k < (s.nbits + 63) / 64; k++) acc_r[k] |= s.lr[k];
                 for (uint64_t k = 0; s.lw && k < (s.nbits + 63) / 64; k++) acc_w[k] |= s.lw[k];
             }
-            uint64_t lr = 0, lw = 0;
+            uint64_t lr = 0, lw = 0, span = 0;
+            {   // address span of the lines read: lowest to highest, in lines (the footprint a scattered read covers)
+                uint64_t lo = UINT64_MAX, hi = 0;
+                for (uint64_t k = 0; k < nw; k++) {
+                    if (!acc_r[k]) continue;
+                    if (lo == UINT64_MAX) lo = k * 64 + __builtin_ctzll(acc_r[k]);
+                    hi = k * 64 + 63 - __builtin_clzll(acc_r[k]);
+                }
+                if (lo != UINT64_MAX) span = hi - lo + 1;
+            }
             for (uint64_t v : acc_r) lr += __builtin_popcountll(v);
             for (uint64_t v : acc_w) lw += __builtin_popcountll(v);
             buffers.key(std::to_string(i).c_str()).begin_obj();
             buffers.key("read").u64(rd).key("write").u64(wr);
             buffers.key("lines_read").u64(lr).key("lines_written").u64(lw);
+            buffers.key("span_lines_read").u64(span);
             buffers.key("simd_accesses").u64(sa).key("simd_lines").u64(sl);
             buffers.end_obj();
         }

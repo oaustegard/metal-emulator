@@ -25,6 +25,7 @@ from metalemu import timing as T  # noqa: E402
 from metalemu import timing_calib as tc  # noqa: E402
 
 README = REPO / "validation" / "README.md"
+LINE = T.LINE
 
 
 @pytest.fixture(scope="module")
@@ -65,10 +66,11 @@ def test_every_constant_has_a_status_and_a_provenance(consts):
     assert "miss_trips" not in consts.entries
     for n in never_moved:
         assert consts.status(n) == "prior", n
-    # fitted on the three Mac runs, which the provenance names by results directory
-    for n in ("t_dispatch_us", "bw_dram_gbs", "latency_ns", "tg_launch_ns", "chain_rate_gops", "c_conv", "l1_ns", "chain_us", "mem_latency_us"):
+    # fitted on the four Mac runs, which the provenance names by results directory
+    for n in ("t_dispatch_us", "bw_dram_gbs", "latency_ns", "tg_launch_ns", "chain_rate_gops", "c_conv", "l1_ns", "chain_us",
+              "mem_latency_us", "l2_cap_mb", "slc_latency_us", "slc_cap_mb", "dram_latency_us", "tlb_reach_mb", "tlb_latency_us"):
         assert consts.status(n) == "fitted", n
-        for run in ("2026-12-12-m5max", "2026-12-13-m5max-bridge", "2026-12-13-m5max-sweep2"):
+        for run in ("2026-12-12-m5max", "2026-12-13-m5max-bridge", "2026-12-13-m5max-sweep2", "2026-12-13-m5max-sweep3"):
             assert run in consts.entries[n]["provenance"], (n, run)
         assert "results.json" not in consts.entries[n]["provenance"], n
 
@@ -166,9 +168,26 @@ def test_a_thread_that_walks_many_lines_waits_for_each(consts):
     ops = {"fp32": 8192 * 100, "ilp": 1}
     few = T.predict(counters(8192, 128, 8192, 0), ops, consts)         # one line per thread: only the floor's first line
     many = T.predict(counters(8192, 128, 8192 * 100, 0), ops, consts)  # 100 lines per thread
-    wait = (100 - 1) * consts["mem_latency_us"]
+    wait = (100 - 1) * T.miss_latency_us(LINE * 8192 * 100, consts)      # no span counter: the span is the lines read
     assert many.breakdown["alu"] - few.breakdown["alu"] == pytest.approx(wait, rel=0.05)
     assert many.total_us > few.total_us + wait
+    # the span counter, not the line count, sets the latency of a wait: the same lines scattered over a big buffer wait longer
+    near = T.predict(counters(8192, 128, 8192 * 100, 0, span_lines_read=8192 * 100), ops, consts)
+    far = T.predict(counters(8192, 128, 8192 * 100, 0, span_lines_read=2**24), ops, consts)
+    assert far.breakdown["alu"] - few.breakdown["alu"] == pytest.approx((100 - 1) * T.miss_latency_us(LINE * 2**24, consts), rel=0.05)
+    assert far.total_us > near.total_us
+
+
+def test_miss_latency_rises_with_the_working_set_through_the_cache_levels(consts):
+    mb = 2**20
+    sizes = [2**k * 1024 for k in range(4, 22)]                       # 16 KB .. 2 GB
+    lat = [T.miss_latency_us(s, consts) for s in sizes]
+    assert all(b >= a - 1e-12 for a, b in zip(lat, lat[1:]))          # never falls as the working set grows
+    assert lat[0] == pytest.approx(consts["mem_latency_us"], rel=0.1)          # the L1/L2-resident floor
+    assert T.miss_latency_us(1e12, consts) == pytest.approx(consts["dram_latency_us"] + consts["tlb_latency_us"], rel=0.01)
+    assert T.miss_latency_us(consts["slc_cap_mb"] * mb, consts) > T.miss_latency_us(consts["l2_cap_mb"] * mb / 4, consts)
+    # the two levels and the TLB term are separable: below the reach the DRAM latency is the whole wait
+    assert T.miss_latency_us(consts["tlb_reach_mb"] * mb / 16, consts) < consts["dram_latency_us"] + 0.2 * consts["tlb_latency_us"]
 
 
 def test_a_thread_waits_for_its_l1_loads_once_per_group_in_flight(consts):
@@ -317,8 +336,8 @@ def test_new_format_results_are_read_like_the_old(cases, tmp_path):
 
 def test_in_sample_error(rows):
     s = tc.summarize(rows)["in_sample"]
-    assert s["n"] == 58
-    assert s["median_abs"] < 0.05 and s["within_25"] >= 56
+    assert s["n"] == 64
+    assert s["median_abs"] < 0.05 and s["within_25"] >= 63
 
 
 def test_held_out_error_is_reported_and_small(rows):
@@ -346,7 +365,8 @@ def test_the_matvec_gap_and_what_the_model_does_about_it(cases, consts):
 
 @pytest.mark.slow
 def test_leave_one_family_out_shows_which_constants_the_data_pins_down(consts):
-    # on the bridge run and the sweep2 run: the dispatch family is one case whose time differs by 40% between the two Mac runs
+    # on the bridge run and the sweep2 run: the dispatch family is one case whose time differs by 40% between the two Mac runs.
+    # The sweep3 run is not in this fit, so the constants only it measures (the size-dependent latency) stay at their starting values.
     bridge, sweep2 = tc.DEFAULT_RUNS[1], tc.DEFAULT_RUNS[2]
     cases = tc.load_cases([bridge, sweep2], counters_dir=tc.CALIB_COUNTERS)
     lofo = {r["family"]: r for r in tc.leave_family_out(cases, consts)}
@@ -363,7 +383,7 @@ def test_the_fit_report_in_the_readme_is_current(cases, consts):
     cases = tc.load_cases(counters_dir=tc.CALIB_COUNTERS)
     rows = tc.evaluate(cases, consts)
     want = tc.readme_block(rows, tc.summarize(rows), consts, tc.DEFAULT_RUNS, tc.naive_matvec(cases, consts), tc.leave_family_out(cases, consts),
-                           sorted({c.counters_source for c in cases}))
+                           sorted({c.counters_source for c in cases}), tc.hold_out_job(cases))
     assert block == want, "validation/README.md is stale: run python3 -m metalemu.timing fit --report validation/README.md"
     for r in rows:
         assert r["case"] in block
@@ -467,3 +487,50 @@ def test_predict_job_runs_the_emulator_and_matches_the_mac(job, capsys):
         meas.append(out["job"]["measured_us"])
     m = sum(meas) / len(meas)
     assert m and out["job"]["ops"] and abs(out["total_us"] / m - 1) < 0.10, (job, out["total_us"], meas)
+
+
+# ----------------------------------------------------------------------------- sweep3: latency against working-set size
+
+SWEEP3 = {"sweep3_chase_16kb": 97.03, "sweep3_chase_1mb": 272.71, "sweep3_chase_16mb": 710.52,
+          "sweep3_chase_128mb": 921.37, "sweep3_chase_512mb": 1374.88, "sweep3_chase_2gb": 1472.94}      # Mac GPU us, 2048 loads each
+
+
+def test_the_stored_sweep3_counters_are_the_emulators_and_carry_the_span():
+    stored = {c.name: c for c in tc.load_cases(counters_dir=tc.CALIB_COUNTERS)}
+    for n in SWEEP3:
+        c = stored[n]
+        assert c.counters_source == "emulator+ops" and c.family == "sweep3_chase", n
+        assert c.ops["lilp"] == 1
+    # a random walk of 2048 loads touches 2048 lines whatever the buffer, but spans the buffer: the span is the footprint
+    big = stored["sweep3_chase_2gb"].counters["buffers"]["1"]
+    assert big["lines_read"] == 2048 and big["span_lines_read"] > 0.99 * (2**31 // 128)
+    assert stored["sweep3_chase_16kb"].counters["buffers"]["1"]["span_lines_read"] == 128
+    spans = [stored[n].counters["buffers"]["1"]["span_lines_read"] for n in SWEEP3]
+    assert spans == sorted(spans)
+
+
+def test_sweep3_is_predicted_within_25_percent_per_job(consts):
+    stored = {c.name: c for c in tc.load_cases(counters_dir=tc.CALIB_COUNTERS)}
+    for n, meas in SWEEP3.items():
+        assert stored[n].meas == pytest.approx(meas, abs=0.01), n
+        pred = T.predict(stored[n].counters, stored[n].ops, consts).total_us
+        assert abs(pred / meas - 1) < 0.25, (n, pred, meas)
+
+
+def test_sweep2_and_sweep3_agree_on_the_l2_resident_latency(consts):
+    # sweep2's chases walk 512 KB; sweep3's 1 MB chase is the next size up: its latency per dependent miss is the larger
+    stored = {c.name: c for c in tc.load_cases(counters_dir=tc.CALIB_COUNTERS)}
+    s2 = stored["sweep2_chase_slc_16mb"].counters["buffers"]["1"]
+    assert s2["span_lines_read"] == s2["lines_read"] == 4096          # 512 KB, the same lines in every dispatch
+    a, b = T.miss_latency_us(LINE * 4096, consts), T.miss_latency_us(LINE * 8192, consts)
+    assert a < b < 3 * a
+    for n in ("sweep2_chase_slc_16mb", "sweep2_chase_dram_512mb", "sweep3_chase_1mb"):
+        assert abs(T.predict(stored[n].counters, stored[n].ops, consts).total_us / stored[n].meas - 1) < 0.10, n
+
+
+@pytest.mark.slow
+def test_the_2gb_chase_is_predicted_from_a_fit_that_never_saw_it():
+    cases = tc.load_cases(counters_dir=tc.CALIB_COUNTERS)
+    h = tc.hold_out_job(cases)
+    assert h["case"] == "sweep3_chase_2gb" and h["meas"] == pytest.approx(1472.94, abs=0.01)
+    assert abs(h["err"]) < 0.25, h

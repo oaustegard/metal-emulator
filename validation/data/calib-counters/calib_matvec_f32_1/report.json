@@ -25,6 +25,7 @@
     "write": 0,
     "lines_read": 1,
     "lines_written": 0,
+    "span_lines_read": 1,
     "simd_accesses": 768,
     "simd_lines": 768
    },
@@ -33,6 +34,7 @@
     "write": 0,
     "lines_read": 1048576,
     "lines_written": 0,
+    "span_lines_read": 1048576,
     "simd_accesses": 1048576,
     "simd_lines": 33554432
    },
@@ -41,6 +43,7 @@
     "write": 0,
     "lines_read": 128,
     "lines_written": 0,
+    "span_lines_read": 128,
     "simd_accesses": 1048576,
     "simd_lines": 1048576
    },
@@ -49,6 +52,7 @@
     "write": 32768,
     "lines_read": 0,
     "lines_written": 256,
+    "span_lines_read": 0,
     "simd_accesses": 256,
     "simd_lines": 256
    }
