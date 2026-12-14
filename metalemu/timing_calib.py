@@ -566,7 +566,7 @@ def hold_out_job(cases: list[Case], name: str = HELD_OUT_JOB) -> dict | None:
 
 
 def format_hold_out(h: dict) -> str:
-    return (f"{h['case']} predicted from a fit that never saw it: {h['pred']:.1f} us against {h['meas']:.1f} us measured ({h['err'] * 100:+.1f}%) "
+    return (f"{h['case']} predicted from a fit on every other case (it never saw this one): {h['pred']:.1f} us against {h['meas']:.1f} us measured ({h['err'] * 100:+.1f}%) "
             f"(that fit: dram_latency {h['dram_latency_us'] * 1e3:.0f} ns, tlb_latency {h['tlb_latency_us'] * 1e3:.0f} ns, tlb_reach {h['tlb_reach_mb']:.0f} MB)")
 
 
@@ -646,10 +646,14 @@ def readme_block(rows: list[dict], s: dict, consts: T.Constants, runs, naive: di
     lines = [REPORT_BEGIN, "", f"Runs fitted against (directories under `validation/results/`): {', '.join(_run_label(r) for r in runs)} "
              f"(calib, sweep, sweep2 and sweep3 jobs, M5 Max, macOS 27.2.1). The constants are fitted on all of these runs together, and the `measured us` "
              f"column is the mean of the median GPU times of the runs. "
-             f"{len(rows)} cases: {s['in_sample']['n']} in-sample, {s['held_out']['n']} held out. The jobs without a timing case are the "
-             f"two `calib_fill` jobs, which only check outputs. {how}", "",
-             f"Hold-out rule: {HOLDOUT_RULE}", "", "```", format_table(rows), "```", "", "```", format_summary(s), "```", "", _outlier_note(rows), "",
-             *(["Leave-one-family-out (fit on every other family, predict this one; the family's own constants are never seen):", "",
+             f"{len(rows)} cases: {s['in_sample']['n']} in-sample, {s['held_out']['n']} held out (the two `calib_fill` jobs only check outputs and have no "
+             f"timing case). `error` is predicted over measured minus 1; `run spread` is (max - min) / mean of a case's times over the runs that measured it "
+             f"(0 for a case measured once); `binding` is the model's largest term. {how}", "",
+             f"Hold-out rule: {HOLDOUT_RULE}", "", "Per case, for the stored constants (the fit on all of the runs named at the start of this block):", "", "```", format_table(rows), "```", "",
+             "Summary of that table:", "", "```", format_summary(s), "```", "", _outlier_note(rows), "",
+             *(["Leave-one-family-out. Training set of every row: all of the runs named at the start of this block, every family but the one left out (its in-sample and held-out cases "
+                "alike); the left-out family's own constants are never seen. This is not the stored fit, and `validation/README.md` \"Fit\" "
+                "gives the same test on other training sets:", "",
                 "```", format_lofo(lofo), "```", "",
                 "In the last column, a fit that leaves a family out sets the constants only that family determines (the ones listed in "
                 "`NEUTRAL` in `metalemu/timing_calib.py`) to a neutral value, because no other family fixes them. The column names those "
