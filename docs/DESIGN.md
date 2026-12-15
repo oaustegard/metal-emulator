@@ -301,23 +301,54 @@ flavour adds 2 to 23 ns per memory access, depending on which checks are on.
 ## Report schema
 
 The runtime library builds the report as JSON; `host.py` parses it into
-`Report`. `grid` counts threadgroups and `threadgroup` threads per group, so
-the example below is 4 groups of 256, 1024 threads; `offset` is the byte offset into the
-buffer or arena; `count` is how many instances the diagnostic stands for;
-`tg_alloc` counts calls of `rt::tg_alloc` (the emulator runtime's allocation of threadgroup memory) summed over all
-threads; `lines_*` count distinct 128-byte lines; `span_lines_read` is the address span of the lines read, from the
-lowest to the highest, in lines (a scattered read of a large buffer has few `lines_read` and a large span; the timing
-model takes the working set from it); `site_pc` and `other_pc` are the PCs (program counters: code addresses,
-symbolised to source lines) of the two accesses of a race, the first and the second. `tg_bytes` is the bytes of
-threadgroup memory read and written, summed over all threads. `simd_accesses` and `simd_lines` (per buffer),
-`tg_simd_accesses`, `tg_bank_conflicts` and `simd_table_overflows` are the coalescing counters defined in the next
-subsection. `counters.buffers`, `counters.tg_bytes` and the coalescing counters appear only when the `lines` check is
-on: `checks="lines"` in `dispatch` (Host API), which sets `MSL_TRACE_LINES` in `msl_dispatch_desc.flags`;
-`validation/run_emulator.py` and `cli predict` turn it on. `counters.ops` appears only for a module built with
-`ops=True` ("Operation counts" below).
+`Report`. The timing model ("Timing model" below) reads the counters.
+
+Top level:
+
+| field | meaning |
+|---|---|
+| `kernel` | kernel name |
+| `ok` | `true` when no diagnostic has severity `error`; warnings leave it `true` |
+| `grid` | dispatch size in threadgroups, `[x, y, z]` |
+| `threadgroup` | threads per group, `[x, y, z]`; the example is 4 groups of 256, 1024 threads |
+| `diagnostics` | list of findings, below |
+| `counters` | totals for the dispatch, below |
+
+Diagnostic fields (those that apply to the kind):
+
+| field | meaning |
+|---|---|
+| `kind`, `severity` | see "Diagnostic kinds"; severity is `error` or `warning` |
+| `count` | how many occurrences with the same kind, class, hazard, space, buffer and PCs were merged into this entry |
+| `offset` | byte offset of the access into the buffer binding (negative for underflow) or into the threadgroup arena |
+| `space` | `device` or `threadgroup` |
+| `threads` | thread ids involved (and `threadgroups` for device races) |
+| `site_pc`, `other_pc` | program counters (code addresses, symbolised to source lines) of the two accesses of a race. `site_pc` is the earlier access in execution order and `other_pc` the later one; `threads[0]` is the thread of the earlier access |
+| `class` | race class: `lockstep` (both threads in the same SIMD-group; a warning), `cross-simdgroup` (same threadgroup, different SIMD-groups), `cross-threadgroup` (different threadgroups, device memory only) |
+| `hazard` | race type, from the earlier access to the later one: `RAW` (read after write), `WAR` (write after read), `WAW` (write after write) |
+
+Counters:
+
+| field | meaning |
+|---|---|
+| `threads`, `threadgroups`, `simdgroups` | dispatched totals |
+| `barriers`, `simd_collectives`, `atomics` | barrier releases, SIMD-group collectives and atomic operations executed |
+| `tg_alloc` | calls of `rt::tg_alloc` (the runtime's threadgroup-memory declaration) summed over all threads: one per thread per `threadgroup` variable, not bytes |
+| `buffers` | per buffer index: `read` and `write` bytes; `lines_read` and `lines_written`, distinct 128-byte lines; `span_lines_read`, the address span of the lines read from lowest to highest, in lines (a scattered read of a large buffer has few `lines_read` and a large span, and the timing model takes the working set from it); `simd_accesses` and `simd_lines` (coalescing, next subsection) |
+| `tg_bytes` | `read` and `write` bytes of threadgroup memory, summed over all threads |
+| `tg_simd_accesses`, `tg_bank_conflicts` | SIMD-group accesses to threadgroup memory and their bank conflicts (next subsection) |
+| `simd_table_overflows` | early folds of the coalescing tables (next subsection); 0 means the coalescing counters are exact |
+| `ops` | operation counts ("Operation counts" below) |
+
+`buffers`, `tg_bytes` and the coalescing counters appear only when the `lines`
+check is on: `checks="lines"` in `dispatch` (Host API). `validation/run_emulator.py`
+and `cli predict` turn it on. `ops` appears only for a module built with
+`ops=True`. In `ops`, `per_thread` is the total divided by the thread count and
+`per_thread_max` the counts of the busiest thread; both list every key, and the
+example abbreviates `per_thread`.
 
 ```json
-{"kernel": "scale", "ok": true, "grid": [4,1,1], "threadgroup": [256,1,1],
+{"kernel": "scale", "ok": false, "grid": [4,1,1], "threadgroup": [256,1,1],
  "diagnostics": [{"kind": "race", "severity": "error", "class": "cross-simdgroup",
                   "hazard": "RAW", "space": "threadgroup", "site_pc": "0x1234",
                   "other_pc": "0x1250", "threads": [3, 70], "offset": 12, "count": 31}],
@@ -328,18 +359,38 @@ on: `checks="lines"` in `dispatch` (Host API), which sets `MSL_TRACE_LINES` in `
               "buffers": {"0": {"read": 4096, "write": 0, "lines_read": 32, "lines_written": 0,
                                 "span_lines_read": 32, "simd_accesses": 32, "simd_lines": 32}},
               "ops": {"fp32": 1024, "fp16": 0, "fma": 0, "conv": 0, "int": 3072, "transcendental": 0,
-                      "loads": 2048, "stores": 1024, "branches": 1024, "per_thread": {"fp32": 1.0, "int": 3.0},
+                      "loads": 2048, "stores": 1024, "branches": 1024, "per_thread": {"fp32": 1.0, "fp16": 0.0, "fma": 0.0, "conv": 0.0, "int": 3.0,
+                                     "transcendental": 0.0, "loads": 2.0, "stores": 1.0, "branches": 1.0},
                       "per_thread_max": {"fp32": 1, "fp16": 0, "fma": 0, "conv": 0, "int": 3,
                                          "transcendental": 0, "loads": 2, "stores": 1, "branches": 1}}}}
 ```
 
-Diagnostic kinds: `oob`, `race`, `uninit`, `barrier_divergence`,
-`collective_divergence`, `tg_overflow`, `deadlock`, `fault`, `unsupported`,
-`mpp_extent` (a `matmul2d` run summed elements past an operand's k extent; see
-Decisions). Severity `error` or `warning`. Warnings: `lockstep` races,
-`uninit`, `collective_divergence`, `mpp_extent`, and `barrier_divergence`
-caused only by threads that returned early. Everything else is an error. A `fault` diagnostic carries
-`pc_exact: true`, and symbolisation then skips the usual `pc - 1` adjustment.
+Diagnostic kinds:
+
+- `oob`: an access outside a buffer or the threadgroup arena.
+- `race`: two unordered accesses to one word, at least one a write.
+- `uninit`: a read of threadgroup memory no thread has written. A warning,
+  because Metal leaves that memory undefined without calling the read illegal,
+  and a kernel may read it and discard the value.
+- `barrier_divergence`: threads of a group reached different barriers or not
+  all reached one. A warning when the missing threads had returned early.
+- `collective_divergence`: lanes of a SIMD-group entered a collective from
+  different sites. A warning.
+- `tg_overflow`: the kernel's threadgroup variables exceed the threadgroup
+  memory limit; the run continues on storage outside the arena, which the
+  detectors do not watch.
+- `deadlock`: threads wait on each other and none can proceed.
+- `fault`: a memory fault in kernel code outside any guarded region, such as a
+  null pointer from an unbound buffer. Its `pc_exact: true` marks the PC as the
+  faulting instruction, so symbolisation maps it to the right source line.
+- `unsupported`: the kernel used a feature the emulator does not model, or
+  device-race tracking was skipped because its shadow memory would exceed the
+  cap. The `what` field says which.
+- `mpp_extent`: a `matmul2d` run summed elements past an operand's k extent
+  (see Decisions). A warning.
+
+Every kind not marked as a warning is an error. A `race` is an error except
+class `lockstep`.
 
 ### Coalescing counters
 
