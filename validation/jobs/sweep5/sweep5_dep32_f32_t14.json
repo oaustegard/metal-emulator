@@ -1,0 +1,84 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep5_dep32_f32_t14",
+ "description": "dep32_f32 on 2^14 threads (256 groups of 64), 4096 iterations of 32 dependent x * x + c steps per iteration.",
+ "source": "kernels.metal",
+ "kernel": "dep32_f32",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   256,
+   1,
+   1
+  ],
+  "threadgroup": [
+   64,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "inline": [
+    [
+     "u32",
+     16384
+    ],
+    [
+     "u32",
+     16384
+    ],
+    [
+     "u32",
+     4096
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "f32",
+     0.1875
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     0
+    ]
+   ]
+  },
+  "1": {
+   "fill": "zeros",
+   "bytes": 65536
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 1,
+   "dtype": "f32",
+   "rtol": 0.0001,
+   "atol": 0.0001,
+   "check_indices": [
+    0,
+    1,
+    16383
+   ]
+  }
+ ],
+ "meta": {
+  "sweep5": {
+   "kind": "dep",
+   "steps": 32,
+   "chains": 1,
+   "threads": 16384,
+   "dtype": "f32"
+  }
+ }
+}

@@ -1,0 +1,23 @@
+{
+ "format": "metal-batch/1",
+ "description": "Dependency chains of 8 to 32 steps and grids of 2^10 to 2^18 threads (validation/README.md \"sweep5\"); the first job only warms the GPU.",
+ "jobs": [
+  "sweep5_warm.json",
+  "sweep5_dep16_f32_t10.json",
+  "sweep5_dep32_f32_t10.json",
+  "sweep5_dep8_u32_t10.json",
+  "sweep5_dep8_f32_t11.json",
+  "sweep5_dep8_f32_t12.json",
+  "sweep5_dep8_f32_t13.json",
+  "sweep5_dep8_f32_t15.json",
+  "sweep5_dep8_f32_t16.json",
+  "sweep5_dep8_f32_t17.json",
+  "sweep5_dep1_f32_t14.json",
+  "sweep5_dep1_f32_t16.json",
+  "sweep5_dep1_f32_t18.json",
+  "sweep5_dep32_f32_t14.json",
+  "sweep5_dep32_f32_t18.json",
+  "sweep5_dep8x2_f32_t10.json",
+  "sweep5_dep8x2_f32_t18.json"
+ ]
+}
