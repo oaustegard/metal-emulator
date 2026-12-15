@@ -97,6 +97,6 @@
    "commit": "dd2149b24b5899e8d584d9caa929cca3d27bbc2c",
    "source_relative_to": "erisinky checkout root"
   },
-  "mac_decides": "seg1 has K=80, not a multiple of the 32-wide k step: the last step's X slice runs 16 columns past the row extent; the reference assumes 0."
+  "mac_decides": "seg1: K=80 is not a multiple of the 32-wide k step, so the last step's activation slice is 16 columns short of the op's K. Mac verdict (M5 Max, 2026-12-12): matmul2d reads those 16 columns past the slice's extent from memory (token t+1's first 16 activations; zero slack after the last token) and they meet the staged weight tile's columns past K (row r+1's first 16 weights, zero slack after the last row), so every output gains that product. The reference and the emulator now model it (Mac matches within 1e-5; reading the tail as 0 missed by up to 0.83). On real data this is a wrong result: erisinky's tensor GEMMs need K a multiple of 32 or zero-padded activations."
  }
 }

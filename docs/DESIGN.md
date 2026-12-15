@@ -78,6 +78,18 @@ kernel.metal ──rewrite.py──▶ kernel.cpp ──clang++──▶ kernel.
   the reciprocal is subnormal; elsewhere it uses libm's `tanhf`. The band
   edges rest on the two measured arguments, 44 and 45, and `half` arguments
   (which take the same float path) were not measured on the Mac.
+- Reading past an operand's k extent, through the operand's strides, is how
+  `matmul2d` handles a short k step: the memory after the extent enters the
+  sum. The op's descriptor fixes K at compile time (32 in erisinky), and a
+  kernel walks a longer K with `tensor.slice(k0, 0)`, a view starting at
+  column k0. When K is not a multiple of 32, the last view's k extent is
+  shorter than 32, and the op still reduces over all 32 columns. Reading the
+  tail as 0, the references' first assumption, is wrong by up to 1.0; summing
+  the memory matches the M5 Max within 1e-5 on two erisinky jobs (K=80 and
+  K=2288). Only a short left operand was measured; a short right operand is
+  read the same way by analogy. Each such run also raises an `mpp_extent`
+  warning, and a read past the end of the buffer is an ordinary `oob`
+  (`runtime/include/msl/mpp.h`, "Edges").
 - Unsuffixed floating literals become `float` (the rewriter appends `f`): MSL
   has no `double`.
 - Every thread of a threadgroup is a fiber with its own stack. A thread runs
@@ -322,10 +334,11 @@ on: `checks="lines"` in `dispatch` (Host API), which sets `MSL_TRACE_LINES` in `
 ```
 
 Diagnostic kinds: `oob`, `race`, `uninit`, `barrier_divergence`,
-`collective_divergence`, `tg_overflow`, `deadlock`, `fault`, `unsupported`.
-Severity `error` or `warning`. Warnings: `lockstep` races, `uninit`,
-`collective_divergence`, and `barrier_divergence` caused only by threads that
-returned early. Everything else is an error. A `fault` diagnostic carries
+`collective_divergence`, `tg_overflow`, `deadlock`, `fault`, `unsupported`,
+`mpp_extent` (a `matmul2d` run summed elements past an operand's k extent; see
+Decisions). Severity `error` or `warning`. Warnings: `lockstep` races,
+`uninit`, `collective_divergence`, `mpp_extent`, and `barrier_divergence`
+caused only by threads that returned early. Everything else is an error. A `fault` diagnostic carries
 `pc_exact: true`, and symbolisation then skips the usual `pc - 1` adjustment.
 
 ### Coalescing counters

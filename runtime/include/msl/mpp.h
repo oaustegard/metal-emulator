@@ -28,13 +28,31 @@
 //    get_multidimensional_index, is_valid_element and get_capacity only.
 //  * A fresh destination cooperative tensor is zero-filled. (Not documented; erisinky's
 //    k_wo_post_sg accumulates into a fresh one and runs correctly on an M5.)
-//  * Edges: elements of an operand outside its tensor's extents read as 0 (the tile is
-//    zero-padded; Apple documents only that dynamic extents are bounds-checked, and it is
-//    not settled whether an edge element is zero or skipped: both give the same sums).
-//    A static slice larger than its tensor is undefined in Apple's spec; it is not
-//    clipped here, it reads real memory (the checked flavour flags a buffer overrun).
-//    Stores, `cooperative_tensor::store` and a tensor destination, are clipped to the
-//    destination tensor's extents. Dynamic K (-1) uses the left operand's K extent.
+//  * Edges, k (MEASURED): with a static descriptor K, the op reduces over exactly K
+//    elements and does not consult an operand's extent along k. An operand whose k extent
+//    is shorter than K (the last `slice(k0, 0)` of a loop whose K is not a multiple of the
+//    descriptor's) is read past that extent through its strides: those elements are
+//    whatever memory holds there, and they enter the sum. Evidence: the M5 Max run of
+//    validation/jobs/erisinky (2026-12-12; erisinky_gemm_sg4_2seg_T19, K=80, and
+//    erisinky_wo_post_bf16_Kragged_B17, K=2288; descriptor (16, 64, 32), execution_simdgroup,
+//    left = a device half tensor (K, nt) with strides (1, K)). The Mac's outputs equal
+//    sum_{k<32} X_mem[t*K + k0 + k] * Wtile[r][k] on the last step, where the 16 columns past
+//    the extent are row t+1's first 16 elements (for the last row of the simdgroup's tensor,
+//    the memory after it), to 3e-6 on all 760 and 1700 outputs; reading them as 0 misses
+//    by up to 0.83. Only a left operand short along k was measured; a right operand short
+//    along k is read the same way by analogy. Reading memory is deterministic here, so the
+//    emulator reproduces it; every such run is also reported once per site as an
+//    `mpp_extent` warning, because it is rarely meant (the fix in a kernel is to zero-pad the
+//    operand or the other operand's tile). Past the end of the buffer the read is an
+//    ordinary out-of-bounds load: the checked flavour reports `oob` and does not emulate
+//    what the GPU would read there.
+//  * Edges, m and n: rows and columns outside an operand's extents read as 0 (no hardware
+//    evidence either way: the destination is clipped to the same extents, so the measured
+//    jobs cannot see them). A static slice larger than its tensor is undefined in Apple's
+//    spec; it is not clipped here, it reads real memory (the checked flavour flags a buffer
+//    overrun). Stores, `cooperative_tensor::store` and a tensor destination, are clipped
+//    to the destination tensor's extents. Dynamic K (-1) uses the left operand's K extent
+//    and reduces over min(left, right) k extents.
 //  * relaxed_precision is accepted and ignored (results are full precision).
 //  * A tensor destination is written by the thread that completes the collective, not by
 //    its owner, so races on it are attributed to that thread.
@@ -51,6 +69,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <type_traits>
 
 #include "rt.h"
@@ -64,6 +83,7 @@
 namespace msl {
 namespace rt {
 MSL_RT_API void collective_warn(const Site& site, const char* what);
+MSL_RT_API void mpp_extent_warn(const Site& site, const char* what);
 }
 }  // namespace msl
 
@@ -253,7 +273,7 @@ struct is_coop : std::false_type {};
 template <class E, int N, int M, int NT, class L, class R>
 struct is_coop<metal::cooperative_tensor<E, N, M, NT, L, R>> : std::true_type {};
 
-// A rank-2 operand: element (i0, i1), i0 the inner extent; outside the extents reads 0.
+// A rank-2 operand: element (i0, i1), i0 the inner extent (the edge rules: "Edges" at the top).
 template <class V>
 struct View {
     const V* p;
@@ -358,8 +378,9 @@ private:
         const detail::View<typename L::value_type> a(left);
         const detail::View<typename R::value_type> b(right);
         const int kl = tile_k(D.transpose_left ? a.e1 : a.e0), kr = tile_k(D.transpose_right ? b.e0 : b.e1);
-        const int a0 = std::min(a.e0, D.transpose_left ? D.m : kl), a1 = std::min(a.e1, D.transpose_left ? kl : D.m);
-        const int b0 = std::min(b.e0, D.transpose_right ? kr : D.n), b1 = std::min(b.e1, D.transpose_right ? D.n : kr);
+        // m and n are clipped to the extents; k is not (static K reads past a short k extent: "Edges", k)
+        const int a0 = D.transpose_left ? std::min(a.e0, D.m) : kl, a1 = D.transpose_left ? kl : std::min(a.e1, D.m);
+        const int b0 = D.transpose_right ? kr : std::min(b.e0, D.n), b1 = D.transpose_right ? std::min(b.e1, D.n) : kr;
         for (long e = t; e < (long)a0 * a1; e += S::nthreads) sink += float(a.p[(e % a0) * a.s0 + (e / a0) * a.s1]);
         for (long e = t; e < (long)b0 * b1; e += S::nthreads) sink += float(b.p[(e % b0) * b.s0 + (e / b0) * b.s1]);
         asm volatile("" ::"m"(sink));
@@ -372,7 +393,6 @@ private:
         constexpr bool coop = detail::is_coop<Dst>::value;
         using Elem = std::remove_cv_t<typename Dst::value_type>;
         using Acc = std::conditional_t<detail::kind_of<Elem>() == detail::K_I32, int32_t, float>;
-        (void)ctx;
         const uint64_t* words = S::collective ? ::msl::rt::collective_mask() : nullptr;
         int first = -1;
         for (uint32_t i = 0; i < width; ++i)
@@ -387,7 +407,19 @@ private:
         const long bk = D.transpose_right ? B.s0 : B.s1, bn = D.transpose_right ? B.s1 : B.s0;
         const int Am = D.transpose_left ? A.e0 : A.e1, Ak = D.transpose_left ? A.e1 : A.e0;
         const int Bk = D.transpose_right ? B.e0 : B.e1, Bn = D.transpose_right ? B.e1 : B.e0;
-        const int kmax = std::min(std::min(Kt, Ak), Bk);
+        // Static K: exactly D.k terms, read through the strides even past a short k extent
+        // (measured on the M5 Max, "Edges", k). Dynamic K: the shorter operand's k extent.
+        const int kmax = D.k >= 0 ? D.k : std::min(Kt, Bk);
+        if (D.k >= 0 && (Ak < D.k || Bk < D.k) && Am > 0 && Bn > 0) {
+            const bool l = Ak < D.k;
+            char msg[256];
+            snprintf(msg, sizeof msg,
+                     "matmul2d K=%d, but the %s operand's k extent is %d: the %d elements past the extent are read "
+                     "from memory through its strides and enter the sum (as on the M5 Max); zero-pad the operand "
+                     "if they should not count",
+                     D.k, l ? "left" : "right", l ? Ak : Bk, D.k - (l ? Ak : Bk));
+            ::msl::rt::mpp_extent_warn(static_cast<const detail::SiteCtx*>(ctx)->site, msg);
+        }
         auto dot = [&](int m, int n) -> Acc {
             if (m >= Am || n >= Bn) return Acc(0);
             const LV* pa = A.p + (long)m * am;

@@ -142,7 +142,7 @@ def ok_run(run, name) -> Run:
 # Report schema
 # ---------------------------------------------------------------------------------------
 KINDS = {"oob", "race", "uninit", "barrier_divergence", "collective_divergence", "tg_overflow", "deadlock",
-         "fault", "unsupported"}
+         "fault", "unsupported", "mpp_extent"}
 HEX = re.compile(r"^0x[0-9a-f]+$")
 
 

@@ -107,11 +107,14 @@ emulator output against Mac: `compare.py out/emulator <mac results dir>`.
   (store and load). The attention rows run a copy with that one statement written as four scalar stores (`--unpatched` runs erisinky's text and shows the fault).
 * **Not a bug, a precondition**: `k_attn_prefix_h`'s same-position fast path does no causal masking (it assumes every query is after the
   prefix, which the engine guarantees); a first version of the same-position case with positions inside the prefix mismatched for that reason.
-* **Edge semantics (matmul2d / cooperative tensors).** The emulator reads out-of-extent operand elements as 0, clips stores and zero-fills a fresh
-  cooperative destination. Passing cases that depend on it: `wo_post_q4k_B21` (tokens 21 = 16 + 5, two idle simdgroups), `gemm_sg4_*`,
+* **Edge semantics (matmul2d / cooperative tensors).** The emulator reads out-of-extent operand rows and columns as 0, clips stores and
+  zero-fills a fresh cooperative destination. Passing cases that depend on it: `wo_post_q4k_B21` (tokens 21 = 16 + 5, two idle simdgroups), `gemm_sg4_*`,
   `moe_sg4_*` (counts 37/3/16), `attn_prefix_*` (nq = 1 tail tile, ragged last key chunk, `acc` starts from a zeroed cooperative tensor).
-  **Mac decides**: `wo_post_bf16_Kragged_B17` (K = 2288) and `gemm_sg4_2seg_T19` (seg1 K = 80) have K not a multiple of the 32-wide k step, so the
-  last step's activation slice runs past the row extent; the references assume zero (the emulator's rule). On hardware the result depends on
-  what a dynamic-extent edge read returns (jobs carry `meta.mac_decides`).
+  **Mac decided** (M5 Max, 2026-12-12): `wo_post_bf16_Kragged_B17` (K = 2288) and `gemm_sg4_2seg_T19` (seg1 K = 80) have K not a multiple of
+  the 32-wide k step, so the last step's activation slice is 16 columns short. matmul2d reads those columns past the slice's extent from
+  memory (the next token's first activations) and they meet the weight tile's columns past K (the next row's first weights), so every
+  output gains that product. The first references assumed zero and missed by up to 0.83; the references and the emulator now model the read
+  (`runtime/include/msl/mpp.h` "Edges, k"), and the emulator warns (`mpp_extent`). For erisinky this is a wrong result whenever K is not a
+  multiple of 32 and the activation rows are not zero-padded.
 * **Not covered**: `k_moe_route4`'s >2048-assignment path (atomic fill order is nondeterministic), the `_t` and `_hcs` kernel variants, the
   speculative-verify kernels, KV8, `batch_opt.metal`, `dspark`.

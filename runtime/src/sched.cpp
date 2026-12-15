@@ -1147,5 +1147,11 @@ void collective_warn(const Site& site, const char* what) {
                 std::string("\"message\":") + sched::json_str(what));
 }
 
+// Extension (proposed for rt.h): matmul2d reduced over elements past an operand's k extent
+// (mpp.h, "Edges"). A warning: the result is what the M5 Max computes, but it is rarely intended.
+void mpp_extent_warn(const Site& site, const char* what) {
+    det::report("mpp_extent", det::Severity::warning, site, std::string("\"message\":") + sched::json_str(what));
+}
+
 }  // namespace rt
 }  // namespace msl

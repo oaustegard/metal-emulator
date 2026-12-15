@@ -7,7 +7,8 @@ Where a weight matrix would be hundreds of megabytes the case dispatches a prefi
 Every reference is NumPy float64 written from the kernel; weights and activations go through the same half
 rounding the kernel does (the tensor GEMMs stage weights and activations as half and accumulate in f32).
 Ragged shapes (token counts not a multiple of 16, K not a multiple of the 32-wide k step, rows not a multiple of 64)
-probe the edge semantics: out-of-extent operand reads are 0, stores are clipped, a fresh cooperative destination is 0.
+probe the edge semantics: stores are clipped, a fresh cooperative destination is 0, and a k step that runs past K reads
+the memory after each row (k_tail below; measured on the M5 Max, runtime/include/msl/mpp.h "Edges, k").
 """
 from __future__ import annotations
 
@@ -16,8 +17,8 @@ from pathlib import Path
 
 import numpy as np
 
-from common import (E, EXT, FF, HD, NEXP, NH, NKV, NREL, TOPK, Case, Out, bf16_bytes, dq_q4k, dq_q6k, dq_q8_0, f32b,
-                    make_q4k, make_q6k, make_q8_0, pk, put)
+from common import (E, EXT, FF, HD, NEXP, NH, NKV, NREL, TOPK, Case, Out, bf16_bytes, bf16_to_f32, dq_q4k, dq_q6k, dq_q8_0,
+                    f32b, make_q4k, make_q6k, make_q8_0, pk, put)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "validation"))
 import gen_jobs  # noqa: E402
@@ -112,6 +113,25 @@ def tail(rows_bytes: bytes, n=512):
     return rows_bytes + bytes(n)           # slack: the ragged-K tile reads up to 32 weights past a row end
 
 
+def k_tail(flat, rows, K):
+    """[rows][Kp] (Kp = K rounded up to 32): rows of a row-major [.][K] array as the 32-wide k loop reads them. The
+    last step's columns past K are the memory after the row: the next row's first elements, and zeros (the slack)
+    after the last row. Both operands of erisinky's tensor GEMMs are read so: the activation slice by matmul2d past
+    its k extent (measured on the M5 Max, runtime/include/msl/mpp.h "Edges, k"), the weight tile by wstage."""
+    Kp = -(-K // 32) * 32
+    flat = np.concatenate([np.asarray(flat, np.float64).reshape(-1), np.zeros(Kp)])
+    return np.stack([flat[i * K:i * K + Kp] for i in range(rows)])
+
+
+K_TAIL_VERDICT = ("K=%d is not a multiple of the 32-wide k step, so the last step's activation slice is 16 columns short of "
+                  "the op's K. Mac verdict (M5 Max, 2026-12-12): matmul2d reads those 16 columns past the slice's extent "
+                  "from memory (token t+1's first 16 activations; zero slack after the last token) and they meet the "
+                  "staged weight tile's columns past K (row r+1's first 16 weights, zero slack after the last row), so "
+                  "every output gains that product. The reference and the emulator now model it (Mac matches within 1e-5; "
+                  "reading the tail as 0 missed by up to %s). On real data this is a wrong result: erisinky's tensor "
+                  "GEMMs need K a multiple of 32 or zero-padded activations.")
+
+
 # ------------------------------------------------------------------ k_wo_post_sg4
 def wo_post(name, B, K, nrows, wtype, has_res, seed, desc, ragged_k=False):
     rng = np.random.default_rng(seed)
@@ -139,6 +159,9 @@ def wo_post(name, B, K, nrows, wtype, has_res, seed, desc, ragged_k=False):
     args = pk(0, 0, row_bytes, wtype, nrows, K, xh_off, out_off, res_off, int(has_res), 0, mb, cw_off, B, 0, B)
     # reference
     Y = h(X) @ h(dq).T                                          # [B][nrows], f32 accumulation of exact half products
+    if K % 32:                                                  # the k tail reads past each row (k_tail)
+        assert wtype == 30, "a ragged K only exists for bf16 weights"
+        Y = k_tail(h(X), B, K) @ k_tail(h(dq), nrows, K).T
     cs = cs0.copy(); out = np.zeros((B, E))
     for t in range(B):
         t0 = int(seq_pos[t]) % 3; t1 = (t0 + 1) % 3; t2 = (t1 + 1) % 3
@@ -157,9 +180,7 @@ def wo_post(name, B, K, nrows, wtype, has_res, seed, desc, ragged_k=False):
                  Out(4, "f32", cs, 0, 1e-4, 2e-3, label="CS pool (tap0 slot rewritten with y)")],
                 desc, source=SRC, fills={4: cs_spec})
     if ragged_k:
-        case.mac_decides = ("K=%d is not a multiple of the 32-wide k step: the last step's X slice runs 16 columns past the "
-                            "row extent. The reference assumes those read 0 (the emulator's rule); on hardware the answer is "
-                            "whatever the dynamic-extent edge check does." % K)
+        case.mac_decides = K_TAIL_VERDICT % (K, "1.0")
     return case
 
 
@@ -187,6 +208,10 @@ def gemm_sg(name, T, segs, hout, seed, desc, mac=""):
         fields += [woff & 0xFFFFFFFF, woff >> 32, row_bytes, wtype, nrows, K, tiles, xh, oo, ldo, 0, 1 if hout else 0]
         tiles += -(-nrows // 64)
         Y = h(X) @ h(dq).T
+        if K % 32:                                  # the k tail reads past each row (k_tail), into the bytes after it
+            assert wtype == 30, "a ragged K only exists for bf16 weights"
+            wmem = h(bf16_to_f32(bytes(Wb[woff:woff + nrows * row_bytes + 64])))
+            Y = k_tail(h(X), T, K) @ k_tail(wmem, nrows, K).T
         full = np.zeros((T, ldo)); full[:, :nrows] = Y
         outs.append(Out(2, "f16" if hout else "f32", full.reshape(-1), oo * (2 if hout else 1), 1e-4 if not hout else 2e-3, 2e-3,
                         label=f"seg Y[T][ldo] wtype={wtype} nrows={nrows} K={K}"))
@@ -528,7 +553,7 @@ def all_cases():
         gemm_sg("gemm_sg4_2seg_T19", 19, [(8, 100, 96, 104), (30, 40, 80, 48)], False, 520,
                 "segmented tensor GEMM, f32 store through a clipped tensor: seg0 Q8_0 K=96 nrows=100 ldo=104, seg1 bf16 K=80 nrows=40 ldo=48; T=19 tokens "
                 "(second simdgroup has 3); padding columns must stay 0",
-                mac="seg1 has K=80, not a multiple of the 32-wide k step: the last step's X slice runs 16 columns past the row extent; the reference assumes 0."),
+                mac="seg1: " + K_TAIL_VERDICT % (80, "0.83")),
         gemm_sg("gemm_sg4_hout_T19", 19, [(8, 100, 64, 104)], True, 530,
                 "segmented tensor GEMM with half output (register epilogue guarded by r < nrows, t < T): Q8_0 K=64 nrows=100 ldo=104, T=19"),
         moe_dir_gu(2, 768, 540, "moe_dir_gu2_q4k"),

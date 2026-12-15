@@ -77,11 +77,15 @@ def test_slice_loop_dynamic_edges(full, K, nt):
     X = rand_half(rng, 16, K)
     W = rand_half(rng, 64, K)
     X[nt:] = 0  # rows of the buffer beyond nt exist but are not part of the tensor
-    bx, bw = host.Buffer.from_numpy(X), host.Buffer.from_numpy(W)
+    # 32 halves of slack: with K % 32 != 0 the last step reads past X's extent (and the last row past nt*K)
+    bx = host.Buffer.from_numpy(np.concatenate([X.reshape(-1), np.ones(32, np.float16)]))
+    bw = host.Buffer.from_numpy(W)
     bc = host.Buffer.from_numpy(np.full((16, 64), -7.0, np.float32))
     r = full.dispatch("mm_slice_loop", threads=(32, 1, 1), threadgroup=(32, 1, 1),
                       buffers={0: bx, 1: bw, 2: bc, 3: host.bytes_of(np.array([(K, nt)], dtype=[("K", "<i4"), ("nt", "<i4")])[0])})
-    assert not r.diagnostics, r.format()
+    # The weight tile is zero past K, so the past-extent X elements add 0 and the result is the
+    # plain product; the read itself is still reported.
+    assert r.kinds() == (["mpp_extent"] if K % 32 else []), r.format()
     got = bc.numpy(np.float32, (16, 64))
     want = X.astype(np.float32) @ W.astype(np.float32).T
     np.testing.assert_allclose(got[:nt], want[:nt], rtol=1e-5, atol=1e-5)
@@ -99,6 +103,83 @@ def test_dynamic_k_uses_the_operand_extent(full, K):
     assert not r.diagnostics, r.format()
     np.testing.assert_allclose(bc.numpy(np.float32, (16, 32)), A.astype(np.float32) @ B.astype(np.float32).T,
                                rtol=1e-5, atol=1e-5)
+
+
+# ---- the k tail: static K = 32 over a K that is not a multiple of 32 (mpp.h "Edges, k") -------
+# Measured on the M5 Max (validation/jobs/erisinky, 2026-12-12): an operand whose k extent is
+# shorter than K is read past the extent through its strides, and those elements enter the sum.
+@pytest.fixture(scope="module")
+def tail():
+    return host.Library(str(build.compile(str(Path(__file__).parent / "msl" / "mpp_k_tail.metal"), flavour="checked").path))
+
+
+def tail_args(K, nt):
+    return host.bytes_of(np.array([(K, nt)], dtype=[("K", "<i4"), ("nt", "<i4")])[0])
+
+
+def tail_left(tail, kernel, K, nt, slack):
+    """X [nt][K] followed by `slack` more halves in the same buffer; Wp [64][Kp] has no zero padding."""
+    rng = np.random.default_rng(K * 7 + nt)
+    Kp = -(-K // 32) * 32
+    xmem = rand_half(rng, nt * K + slack)
+    Wp = rand_half(rng, 64, Kp)
+    bc = host.Buffer.zeros(16 * 64 * 4)
+    r = tail.dispatch(kernel, threads=(32, 1, 1), threadgroup=(32, 1, 1),
+                      buffers={0: host.Buffer.from_numpy(xmem), 1: host.Buffer.from_numpy(Wp), 2: bc, 3: tail_args(K, nt)})
+    padded = np.concatenate([xmem, np.zeros(Kp, np.float16)]).astype(np.float64)
+    Xread = np.stack([padded[t * K: t * K + Kp] for t in range(nt)])   # row t, k < Kp, straight from memory
+    Xzero = np.zeros((nt, Kp)); Xzero[:, :K] = xmem[:nt * K].reshape(nt, K)
+    return r, bc.numpy(np.float32, (16, 64))[:nt], Xread @ Wp.astype(np.float64).T, Xzero @ Wp.astype(np.float64).T
+
+
+@pytest.mark.parametrize("kernel", ["k_tail_left_coop", "k_tail_left_tens"])
+@pytest.mark.parametrize("K,nt", [(80, 16), (40, 3), (112, 9)])
+def test_k_tail_reads_the_left_operand_past_its_extent(tail, kernel, K, nt):
+    """erisinky's pattern: the last slice's 16 (or 24) columns past the extent are row t+1's first
+    elements, and for the last row the slack after the tensor; the M5 Max sums them, so does the emulator."""
+    r, got, want, zero_fill = tail_left(tail, kernel, K, nt, slack=32)
+    np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
+    assert np.abs(want - zero_fill).max() > 0.05, "the test must tell the rule from zero-fill"
+    assert r.kinds() == ["mpp_extent"], r.format()
+    d = r.of_kind("mpp_extent")[0]
+    assert d["severity"] == "warning" and d["line"] > 0 and "left operand's k extent is %d" % (K % 32) in d["message"], d
+
+
+@pytest.mark.parametrize("K,nt", [(64, 16), (96, 5)])
+def test_k_tail_full_steps_are_clean(tail, K, nt):
+    """K a multiple of 32: no step is short, nothing past an extent is read, no warning."""
+    r, got, want, zero_fill = tail_left(tail, "k_tail_left_coop", K, nt, slack=0)
+    np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
+    np.testing.assert_array_equal(want, zero_fill)
+    assert not r.diagnostics, r.format()
+
+
+def test_k_tail_past_the_buffer_is_an_oob_read(tail):
+    """No slack: the last row's tail runs off the end of the buffer. That memory is undefined on the
+    GPU, so the emulator does not model it: the checked flavour reports `oob` against buffer 0."""
+    K, nt = 80, 4
+    r, got, want, _ = tail_left(tail, "k_tail_left_coop", K, nt, slack=0)
+    oob = r.of_kind("oob")
+    assert oob and all(d["buffer"] == 0 and d["access"] == "read" and d["severity"] == "error" for d in oob), r.format()
+    assert r.has("mpp_extent", "warning")
+    np.testing.assert_allclose(got[:nt - 1], want[:nt - 1], rtol=1e-5, atol=1e-5)   # rows whose tail is in the buffer
+
+
+@pytest.mark.parametrize("K,nt", [(80, 16), (48, 7)])
+def test_k_tail_reads_the_right_operand_past_its_extent(tail, K, nt):
+    """By analogy (not measured): a right operand short along k is read past its extent the same way."""
+    rng = np.random.default_rng(K + nt)
+    Kp = -(-K // 32) * 32
+    Xp = rand_half(rng, 16, Kp)
+    wmem = rand_half(rng, 64 * K + 32)
+    bc = host.Buffer.zeros(16 * 64 * 4)
+    r = tail.dispatch("k_tail_right", threads=(32, 1, 1), threadgroup=(32, 1, 1),
+                      buffers={0: host.Buffer.from_numpy(Xp), 1: host.Buffer.from_numpy(wmem), 2: bc, 3: tail_args(K, nt)})
+    padded = np.concatenate([wmem, np.zeros(Kp, np.float16)]).astype(np.float64)
+    Wread = np.stack([padded[n * K: n * K + Kp] for n in range(64)])
+    want = Xp.astype(np.float64)[:nt] @ Wread.T
+    np.testing.assert_allclose(bc.numpy(np.float32, (16, 64))[:nt], want, rtol=1e-5, atol=1e-5)
+    assert r.kinds() == ["mpp_extent"] and "right operand's k extent is %d" % (K % 32) in r.of_kind("mpp_extent")[0]["message"], r.format()
 
 
 # ---- cooperative tensor element map -----------------------------------------------------------
