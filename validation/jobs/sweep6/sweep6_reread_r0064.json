@@ -1,0 +1,91 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep6_reread_r0064",
+ "description": "matvec_reread_f32 on 64 rows (1 threadgroup of 64): sweep2_matvec_reread_f32_r0256 with fewer rows, so less of the matrix is re-read.",
+ "source": "../sweep2/kernels.metal",
+ "kernel": "matvec_reread_f32",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   1,
+   1,
+   1
+  ],
+  "threadgroup": [
+   64,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "inline": [
+    [
+     "u32",
+     64
+    ],
+    [
+     "u32",
+     64
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     4096
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     0
+    ]
+   ]
+  },
+  "1": {
+   "fill": "unit_f32",
+   "count": 262144
+  },
+  "2": {
+   "fill": "unit_f32",
+   "count": 4096
+  },
+  "3": {
+   "fill": "zeros",
+   "bytes": 256
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 3,
+   "dtype": "f32",
+   "rtol": 0.0001,
+   "atol": 0.001,
+   "check_indices": [
+    0,
+    1,
+    63
+   ]
+  }
+ ],
+ "meta": {
+  "sweep6": {
+   "kind": "reread",
+   "rows": 64,
+   "groups": 1,
+   "simdgroups_per_group": 2
+  }
+ }
+}

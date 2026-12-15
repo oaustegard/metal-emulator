@@ -1,0 +1,88 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep6_l1_spread_m32_g1x256",
+ "description": "l1_spread with 32 lines per access, one threadgroup of eight SIMD-groups (256 threads).",
+ "source": "kernels.metal",
+ "kernel": "l1_spread",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   1,
+   1,
+   1
+  ],
+  "threadgroup": [
+   256,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "inline": [
+    [
+     "u32",
+     256
+    ],
+    [
+     "u32",
+     256
+    ],
+    [
+     "u32",
+     4096
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "u32",
+     32
+    ],
+    [
+     "u32",
+     0
+    ]
+   ]
+  },
+  "1": {
+   "fill": "unit_f32",
+   "count": 1024
+  },
+  "2": {
+   "fill": "zeros",
+   "bytes": 1024
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "rtol": 0.001,
+   "atol": 0.01,
+   "check_indices": [
+    0,
+    1,
+    255
+   ]
+  }
+ ],
+ "meta": {
+  "sweep6": {
+   "kind": "l1_spread",
+   "lines_per_access": 32,
+   "dependent_loads": false,
+   "simdgroups_per_group": 8,
+   "groups": 1
+  }
+ }
+}

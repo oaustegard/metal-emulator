@@ -3,66 +3,66 @@
  "target": "Apple M5 Max GPU, 128 GB unified memory, macOS 27.2.1 (build 26B131); quantities are GPU microseconds of one dispatch inside a pass",
  "constants": {
   "t_dispatch_us": {
-   "value": 0.628883070699921,
+   "value": 0.6383492388874947,
    "unit": "us",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); GPU time of one dispatch of a one-thread kernel inside a pass",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); GPU time of one dispatch of a one-thread kernel inside a pass",
    "role": "GPU time of one dispatch of a one-thread kernel inside a pass"
   },
   "bw_dram_gbs": {
-   "value": 523.5305037463912,
+   "value": 522.793082804895,
    "unit": "GB/s",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); streaming bandwidth once the traffic is far past the cache",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); streaming bandwidth once the traffic is far past the cache",
    "role": "streaming bandwidth once the traffic is far past the cache"
   },
   "bw_cache_gbs": {
-   "value": 847.9813367377516,
+   "value": 838.5546968539219,
    "unit": "GB/s",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); streaming bandwidth while the traffic fits the system-level cache",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); streaming bandwidth while the traffic fits the system-level cache",
    "role": "streaming bandwidth while the traffic fits the system-level cache"
   },
   "cache_s0_mb": {
-   "value": 110.68314608275112,
+   "value": 102.52976638357532,
    "unit": "MB",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); traffic at which the bandwidth is halfway between cache and DRAM",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); traffic at which the bandwidth is halfway between cache and DRAM",
    "role": "traffic at which the bandwidth is halfway between cache and DRAM"
   },
   "cache_p": {
-   "value": 9.534723198419126,
+   "value": 6.481030873270881,
    "unit": "",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); sharpness of the cache-to-DRAM transition",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); sharpness of the cache-to-DRAM transition",
    "role": "sharpness of the cache-to-DRAM transition"
   },
   "tg_launch_ns": {
-   "value": 0.6630117440283908,
+   "value": 0.6636396075281898,
    "unit": "ns",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); front-end cost per threadgroup; a floor on the time of a kernel with many small groups",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); front-end cost per threadgroup; a floor on the time of a kernel with many small groups",
    "role": "front-end cost per threadgroup; a floor on the time of a kernel with many small groups"
   },
   "peak_rate_gops": {
-   "value": 8553.759909427345,
+   "value": 8543.301377089156,
    "unit": "Gop/s",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); ALU ops per second (in fp32 ops) of a GPU full of threads",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); ALU ops per second (in fp32 ops) of a GPU full of threads",
    "role": "ALU ops per second (in fp32 ops) of a GPU full of threads"
   },
   "branch_rate_gops": {
-   "value": 1519.9616931494695,
+   "value": 1520.502549387335,
    "unit": "G/s",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); loop iterations (conditional branches) per second a GPU full of threads retires",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); loop iterations (conditional branches) per second a GPU full of threads retires",
    "role": "loop iterations (conditional branches) per second a GPU full of threads retires"
   },
   "drain_frac": {
-   "value": 0.5648932309320293,
+   "value": 0.5637283468966336,
    "unit": "",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); share of one thread's serial time a full GPU adds on top of its throughput time: the last threads to start finish after the rest",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); share of one thread's serial time a full GPU adds on top of its throughput time: the last threads to start finish after the rest",
    "role": "share of one thread's serial time a full GPU adds on top of its throughput time: the last threads to start finish after the rest"
   },
   "c_fp16": {
@@ -73,17 +73,17 @@
    "role": "cost of a half-precision arithmetic op in fp32 ops"
   },
   "c_conv": {
-   "value": 3.17800278718858,
+   "value": 3.187949286733208,
    "unit": "",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); cost of a half<->float conversion in fp32 ops",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); cost of a half<->float conversion in fp32 ops",
    "role": "cost of a half<->float conversion in fp32 ops"
   },
   "c_int": {
-   "value": 0.3119227281806725,
+   "value": 0.3064879632870711,
    "unit": "",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); cost of an integer op in fp32 ops",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); cost of an integer op in fp32 ops",
    "role": "cost of an integer op in fp32 ops"
   },
   "c_trans": {
@@ -94,81 +94,88 @@
    "role": "cost of a transcendental op in fp32 ops"
   },
   "mem_latency_us": {
-   "value": 0.055596861497299754,
+   "value": 0.06072415505150211,
    "unit": "us",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); wait for one cache line of a working set the L2 holds, fetched by a thread that cannot run ahead (a dependent load that misses the L1); also the floor a dispatch that touches memory pays once",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); wait for one cache line of a working set the L2 holds, fetched by a thread that cannot run ahead (a dependent load that misses the L1); also the floor a dispatch that touches memory pays once",
    "role": "wait for one cache line of a working set the L2 holds, fetched by a thread that cannot run ahead (a dependent load that misses the L1); also the floor a dispatch that touches memory pays once"
   },
   "l2_cap_mb": {
-   "value": 1.4015029261192664,
+   "value": 1.4220175543483398,
    "unit": "MB",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); capacity of the GPU L2: a working set past it is served by the system-level cache",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); capacity of the GPU L2: a working set past it is served by the system-level cache",
    "role": "capacity of the GPU L2: a working set past it is served by the system-level cache"
   },
   "slc_latency_us": {
-   "value": 0.30427911733135193,
+   "value": 0.3157292111721193,
    "unit": "us",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); wait for one cache line of a working set the system-level cache holds (past the L2)",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); wait for one cache line of a working set the system-level cache holds (past the L2)",
    "role": "wait for one cache line of a working set the system-level cache holds (past the L2)"
   },
   "slc_cap_mb": {
-   "value": 126.00969606148283,
+   "value": 128.59152222983266,
    "unit": "MB",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); capacity of the system-level cache: a working set past it is served by DRAM",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); capacity of the system-level cache: a working set past it is served by DRAM",
    "role": "capacity of the system-level cache: a working set past it is served by DRAM"
   },
   "dram_latency_us": {
-   "value": 0.4782675048934211,
+   "value": 0.4876149793845919,
    "unit": "us",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); wait for one cache line from DRAM when the TLB still maps the working set",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); wait for one cache line from DRAM when the TLB still maps the working set",
    "role": "wait for one cache line from DRAM when the TLB still maps the working set"
   },
   "tlb_reach_mb": {
-   "value": 379.0937769353644,
+   "value": 383.076738133333,
    "unit": "MB",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); working set the TLBs map: past it each random access also pays a page walk",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); working set the TLBs map: past it each random access also pays a page walk",
    "role": "working set the TLBs map: past it each random access also pays a page walk"
   },
   "tlb_latency_us": {
-   "value": 0.20043468849016036,
+   "value": 0.19406508861953362,
    "unit": "us",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); extra wait of a line whose page the TLBs do not map (the page-walk cost), reached once the working set is far past tlb_reach_mb",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); extra wait of a line whose page the TLBs do not map (the page-walk cost), reached once the working set is far past tlb_reach_mb",
    "role": "extra wait of a line whose page the TLBs do not map (the page-walk cost), reached once the working set is far past tlb_reach_mb"
   },
   "t_iter_ns": {
-   "value": 13.1078259827915,
+   "value": 13.120343139714366,
    "unit": "ns",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); least time of one loop iteration in a thread: the loop control alone (counter, compare, branch)",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); least time of one loop iteration in a thread: the loop control alone (counter, compare, branch)",
    "role": "least time of one loop iteration in a thread: the loop control alone (counter, compare, branch)"
   },
   "t_step_ns": {
-   "value": 1.2340536042267871,
+   "value": 1.2180061942530598,
    "unit": "ns",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); time of one dependent step of the data in a thread (an op on the critical path, loop control excluded)",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); time of one dependent step of the data in a thread (an op on the critical path, loop control excluded)",
    "role": "time of one dependent step of the data in a thread (an op on the critical path, loop control excluded)"
   },
   "t_loop_ns": {
-   "value": 5.729281212176916,
+   "value": 5.913838679291996,
    "unit": "ns",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); loop overhead of an iteration whose dependent steps take longer than t_iter",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); loop overhead of an iteration whose dependent steps take longer than t_iter",
    "role": "loop overhead of an iteration whose dependent steps take longer than t_iter"
   },
   "l1_ns": {
-   "value": 26.842773233207538,
+   "value": 24.873479369780195,
    "unit": "ns",
    "status": "fitted",
-   "provenance": "fitted by `python3 -m metalemu.timing fit` on 87 in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (M5 Max); time a thread waits for a load that hits the L1, once per group of loads in flight together",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); time a thread waits for a load that hits the L1, once per group of loads in flight together",
    "role": "time a thread waits for a load that hits the L1, once per group of loads in flight together"
+  },
+  "t_line_ns": {
+   "value": 0.18585872703558903,
+   "unit": "ns",
+   "status": "fitted",
+   "provenance": "fitted by `python3 -m metalemu.timing fit` on 104 in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (M5 Max); extra wait of an access whose lanes touch several cache lines, per line beyond the first",
+   "role": "extra wait of an access whose lanes touch several cache lines, per line beyond the first"
   },
   "tg_bw_gbs": {
    "value": 8000.0,
@@ -226,12 +233,18 @@
    "2026-12-15-m5max-sweep4-warm1",
    "2026-12-15-m5max-sweep4-warm2",
    "2026-12-15-m5max-sweep5-run1",
-   "2026-12-15-m5max-sweep5-run2"
+   "2026-12-15-m5max-sweep5-run2",
+   "2026-12-15-m5max-sweep6-run1",
+   "2026-12-15-m5max-sweep6-run2",
+   "2026-12-15-m5max-sweep6-run3",
+   "2026-12-15-m5max-sweep6-run4",
+   "2026-12-15-m5max-sweep6-run5",
+   "2026-12-15-m5max-sweep6-run6"
   ],
-  "cases": 126,
-  "in_sample": 87,
-  "held_out": 39,
-  "holdout_rule": "Within each family of cases, ordered by size (copy and triad: MB per buffer; threadgroup sweeps: threads per group; matvec: token columns; sweeps: log2 size), the cases at positions 1, 4, 7, ... (0-based) are held out; the rest are in-sample. The rule was fixed before any fit. The first case of every family is in-sample, which keeps the tiny-dispatch and 32-thread-group anchors in the fit.",
+  "cases": 151,
+  "in_sample": 104,
+  "held_out": 47,
+  "holdout_rule": "Within each family of cases, ordered by size (copy and triad: MB per buffer; threadgroup sweeps: threads per group; matvec: token columns; sweeps: log2 size; the sweep6 L1 loops: kind, then the parameter swept), the cases at positions 1, 4, 7, ... (0-based) are held out; the rest are in-sample. The rule was fixed before any fit. The first case of every family is in-sample, which keeps the tiny-dispatch and 32-thread-group anchors in the fit.",
   "counters": [
    "emulator+ops"
   ]

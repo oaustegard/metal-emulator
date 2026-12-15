@@ -1,9 +1,9 @@
-"""Calibration of metalemu.timing against the calib, sweep and sweep2 to sweep5 jobs measured on the M5 Max.
+"""Calibration of metalemu.timing against the calib, sweep and sweep2 to sweep6 jobs measured on the M5 Max.
 
     python3 -m metalemu.timing fit [--runs metal.json metal-rerun.json] [--counters DIR]
                                    [--jobs validation/jobs] [--write] [--report validation/README.md]
 
-Cases are the calib, sweep and sweep2 to sweep5 jobs (validation/jobs/{calib,sweep,sweep2,...,sweep5}) that have a measured GPU time
+Cases are the calib, sweep and sweep2 to sweep6 jobs (validation/jobs/{calib,sweep,sweep2,...,sweep6}) that have a measured GPU time
 (COLD lists the measurements left out because the GPU was still coming up from idle). Their counters come
 from an emulator run when --counters DIR holds <job>/report.json, and otherwise from `analytic()`,
 which covers the kernels of the calib, sweep and sweep2 jobs (the sweep4 jobs on `tiny`, `tiny_store`,
@@ -47,10 +47,11 @@ DEFAULT_RUNS = [VALIDATION / "results" / "2026-12-12-m5max" / "results.json",
                 VALIDATION / "results" / "2026-12-13-m5max-sweep2" / "results.json",
                 VALIDATION / "results" / "2026-12-13-m5max-sweep3" / "results.json",
                 *(VALIDATION / "results" / f"2026-12-15-m5max-{r}" / "results.json"
-                  for r in ("sweep4-run1", "sweep4-run2", "sweep4-run3", "sweep4-warm1", "sweep4-warm2", "sweep5-run1", "sweep5-run2"))]
-DEFAULT_JOBS = [gj.JOBS_DIR, *(gj.JOBS_DIR / f"sweep{i}" for i in (2, 3, 4, 5))]    # the root batch (calib, sweep), and the sweep2 to sweep5 sets, which have their own batches
+                  for r in ("sweep4-run1", "sweep4-run2", "sweep4-run3", "sweep4-warm1", "sweep4-warm2", "sweep5-run1", "sweep5-run2",
+                            "sweep6-run1", "sweep6-run2", "sweep6-run3", "sweep6-run4", "sweep6-run5", "sweep6-run6"))]
+DEFAULT_JOBS = [gj.JOBS_DIR, *(gj.JOBS_DIR / f"sweep{i}" for i in (2, 3, 4, 5, 6))]    # the root batch (calib, sweep), and the sweep2 to sweep6 sets, which have their own batches
 HOLDOUT_RULE = ("Within each family of cases, ordered by size (copy and triad: MB per buffer; threadgroup sweeps: threads "
-                "per group; matvec: token columns; sweeps: log2 size), the cases at positions 1, 4, 7, ... (0-based) are held "
+                "per group; matvec: token columns; sweeps: log2 size; the sweep6 L1 loops: kind, then the parameter swept), the cases at positions 1, 4, 7, ... (0-based) are held "
                 "out; the rest are in-sample. The rule was fixed before any fit. The first case of every family is "
                 "in-sample, which keeps the tiny-dispatch and 32-thread-group anchors in the fit.")
 CALIB_COUNTERS = Path(__file__).resolve().parent.parent / "validation" / "data" / "calib-counters"   # emulator reports of the calib jobs (export_counters.py)
@@ -82,7 +83,10 @@ def _buf(read=0, write=0, lines_read=0, lines_written=0, accesses=None, lines=No
 # What the emulator cannot measure: `ilp`, the ALU ops of one loop iteration (loop counter and compare included, as the
 # emulator counts them) over the iteration's dependent path through the data (the loop control excluded: it runs
 # alongside), and `lilp`, the loads of a thread in flight together (None: the model's default, `ilp`). A kernel with
-# no loop has ilp 1. Every kernel of validation/jobs/{calib,sweep,sweep2,sweep3,sweep4,sweep5} is listed.
+# no loop has ilp 1. The path of a loop that loads runs from a load's address through the ops that consume it: the GPU
+# issues in order, so the next iteration's load waits behind the consumer. matvec_<type>_<t> is the exception, kept at
+# a path of 1: counting its address ops worsens the calib matvec families. Every kernel of
+# validation/jobs/{calib,sweep,sweep2,...,sweep6} is listed.
 HAND: dict = {
     "tiny": (1, None), "tiny_store": (1, None), "tiny_copy": (1, None), "copy_f32": (1, None), "triad_f32": (1, None),
     "fill_f32": (1, None), "fill_f16": (1, None), "raw_far": (1, None), "rmw_f32": (1, None),
@@ -90,13 +94,17 @@ HAND: dict = {
     "alu_u32": (2, None),                            # the same on u32: multiply and add on the path, 4 ops per iteration
     "alu2_f32": (2, None),                           # two dependent multiply-adds: 4 ops over a path of 2
     "alu_ilp4_f32": (6, None),                       # four independent multiply-adds: 6 ops over a path of 1
-    "chase": (2, 1),                                 # 6 int ops per step over a path of 3 (add the load, add the stride, mask); each load needs the one before
-    "chase_lcg": (1.75, 1),                          # 7 int ops per step over a path of 4 (multiply, add, add the load, mask)
-    "matvec_reread_f32": (7, 2),                     # 6 int ops and 1 multiply-add over a path of 1 (the accumulator); 2 loads per iteration
+    "chase": (1.5, 1),                               # 6 int ops per step over a path of 4 (add the load, add the stride, mask, address); each load needs the one before
+    "chase_lcg": (1.4, 1),                           # 7 int ops per step over a path of 5 (multiply, add, add the load, mask, address)
+    "matvec_reread_f32": (1.75, 1.5),                # 6 int ops and 1 multiply-add over a path of 4 (the 3 address ops, the multiply-add);
+                                                     # 2 loads, the second costing a third of a wait (sweep6: reread against l1_spread m32)
     "dep1_f32": (3, None), "dep2_f32": (2, None), "dep4_f32": (1.5, None), "dep8_f32": (1.25, None),
     "dep16_f32": (18 / 16, None), "dep32_f32": (34 / 32, None),   # depN: N dependent steps and the counter and compare
     "dep4x2_f32": (2.5, None), "dep8x2_f32": (2.25, None),        # two chains: 2N + 2 ops over a path of N
     "dep1_u32": (2, None), "dep4_u32": (1.25, None), "dep8_u32": (18 / 16, None),   # 2 ops a step: 2N + 2 over a path of 2N
+    "l1_chase_e0": (1.5, 1), "l1_chase_lanes": (1.5, 1),       # chase in 4 KB: 6 int ops over a path of 4 (address, add the load, add 32, mask)
+    "l1_chase_e4": (13 / 11, 1), "l1_chase_e8": (21 / 19, 1),   # the same with 8 and 16 more dependent int ops (one add folds into the +32)
+    "l1_spread": (1.5, 1),        # 5 int ops and 1 add over a path of 4: the address (mask, add, address) and the add of the loaded value
 }
 
 
@@ -314,6 +322,15 @@ def family_of(job: dict):
     s3 = meta.get("sweep3")
     if s3:
         return "sweep3_chase", s3["bytes"]
+    s6 = meta.get("sweep6")
+    if s6:                           # loads that hit the L1: one family, ordered by kind, then working set, geometry and lines per access
+        k = s6["kind"]
+        if k == "warm-up":
+            return None
+        rank = ["l1_chase_ext", "l1_chase_lanes", "l1_spread", "reread", "reference"].index(k)
+        return "l1", (rank * 1e7 + s6.get("set_lines", 0) * 1e4 + s6.get("groups", 0) * 1e3 + s6.get("simdgroups_per_group", 0) * 1e2
+                      + s6.get("lines_per_access", 0) + s6.get("extra_steps", 0) + s6.get("rows", 0) / 1e4
+                      + (0.5 if job["name"].endswith("reread_f32_r0256") else 0))
     s4 = meta.get("sweep4") or meta.get("sweep5")
     if s4:
         if s4["kind"] == "dispatch":
@@ -464,6 +481,9 @@ INITIAL = [
     ('l1_ns', 10.0, 'ns',
      'generic starting value: the load-to-use time of a load that hits the L1 is some tens of cycles',
      'time a thread waits for a load that hits the L1, once per group of loads in flight together'),
+    ('t_line_ns', 0.5, 'ns',
+     'generic starting value, not read from the measurements',
+     'extra wait of an access whose lanes touch several cache lines, per line beyond the first'),
     ('tg_bw_gbs', 8000.0, 'GB/s',
      'prior: no measured job isolates it; an order-of-magnitude value',
      'aggregate threadgroup-memory bandwidth'),
@@ -494,15 +514,15 @@ def initial_constants() -> T.Constants:
 
 FREE = ["t_dispatch_us", "bw_dram_gbs", "bw_cache_gbs", "cache_s0_mb", "cache_p", "tg_launch_ns",
         "peak_rate_gops", "branch_rate_gops", "drain_frac", "c_fp16", "c_conv", "c_int", "t_iter_ns", "t_step_ns", "t_loop_ns",
-        "l1_ns", "mem_latency_us",
+        "l1_ns", "t_line_ns", "mem_latency_us",
         "l2_cap_mb", "slc_latency_us", "slc_cap_mb", "dram_latency_us", "tlb_reach_mb", "tlb_latency_us"]
 # Only the sweep jobs (grids too small to fill the GPU) show the serial floor; without sweep cases they keep their starting value.
-SWEEP_ONLY = {"t_iter_ns", "t_step_ns", "t_loop_ns", "l1_ns", "drain_frac"}
+SWEEP_ONLY = {"t_iter_ns", "t_step_ns", "t_loop_ns", "l1_ns", "t_line_ns", "drain_frac"}
 BOUNDS = {"t_dispatch_us": (0.2, 10), "bw_dram_gbs": (50, 2000), "bw_cache_gbs": (100, 5000), "cache_s0_mb": (1, 512),
           "cache_p": (1, 12), "tg_launch_ns": (0.01, 50), "branch_rate_gops": (10, 1e5), "drain_frac": (0.01, 5),
           "peak_rate_gops": (100, 1e6), "c_fp16": (0.1, 10), "c_conv": (0.1, 20), "c_int": (0.2, 5),
           "mem_latency_us": (0.001, 20), "l2_cap_mb": (0.05, 64), "slc_latency_us": (0.01, 20), "slc_cap_mb": (1, 1024),
-          "dram_latency_us": (0.01, 20), "tlb_reach_mb": (4, 8192), "tlb_latency_us": (0.001, 20), "t_iter_ns": (0.5, 200), "t_step_ns": (0.05, 50), "t_loop_ns": (0.01, 200), "l1_ns": (0.1, 500)}
+          "dram_latency_us": (0.01, 20), "tlb_reach_mb": (4, 8192), "tlb_latency_us": (0.001, 20), "t_iter_ns": (0.5, 200), "t_step_ns": (0.05, 50), "t_loop_ns": (0.01, 200), "l1_ns": (0.1, 500), "t_line_ns": (0.001, 20)}
 
 
 def predict_case(c: Case, consts: T.Constants, use_priors=True) -> float:
@@ -590,7 +610,7 @@ def apply_provenance(consts: T.Constants, moved: list[str], cases: list[Case], r
     for n in moved:
         e = doc["constants"][n]
         e["status"] = "fitted"
-        e["provenance"] = (f"fitted by `python3 -m metalemu.timing fit` on {ntrain} in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs {src} "
+        e["provenance"] = (f"fitted by `python3 -m metalemu.timing fit` on {ntrain} in-sample cases (calib, sweep and sweep2 to sweep6 jobs), runs {src} "
                            f"(M5 Max); {e.get('role', '')}").strip().rstrip(";")
     doc["fit"] = {"date": date, "runs": [_run_label(r) for r in runs], "cases": len(cases), "in_sample": ntrain,
                   "held_out": len(cases) - ntrain, "holdout_rule": HOLDOUT_RULE, "counters": sorted({c.counters_source for c in cases})}
@@ -733,10 +753,10 @@ def readme_block(rows: list[dict], s: dict, consts: T.Constants, runs, naive: di
     else:
         how = f"Counters come from {', '.join(sorted(sources))}."
     lines = [REPORT_BEGIN, "", f"Runs fitted against (directories under `validation/results/`): {', '.join(_run_label(r) for r in runs)} "
-             f"(calib, sweep and sweep2 to sweep5 jobs, M5 Max, macOS 27.2.1). The constants are fitted on all of these runs together, and the `measured us` "
+             f"(calib, sweep and sweep2 to sweep6 jobs, M5 Max, macOS 27.2.1). The constants are fitted on all of these runs together, and the `measured us` "
              f"column is the mean of the median GPU times of the runs. "
-             f"{len(rows)} cases: {s['in_sample']['n']} in-sample, {s['held_out']['n']} held out (the two `calib_fill` jobs only check outputs, `sweep5_warm` only "
-             f"warms the GPU, and `calib_tiny` was only measured cold: none is a timing case). `error` is predicted over measured minus 1; `run spread` is (max - min) / mean of a case's times over the runs that measured it "
+             f"{len(rows)} cases: {s['in_sample']['n']} in-sample, {s['held_out']['n']} held out (the two `calib_fill` jobs only check outputs, `sweep5_warm` and `sweep6_warm` only "
+             f"warm the GPU, and `calib_tiny` was only measured cold: none is a timing case). `error` is predicted over measured minus 1; `run spread` is (max - min) / mean of a case's times over the runs that measured it "
              f"(0 for a case measured once); `binding` is the model's largest term. {how}", "",
              f"Hold-out rule: {HOLDOUT_RULE}", "", f"Cold start: {COLD_START}", "", "Per case, for the stored constants (the fit on all of the runs named at the start of this block):", "", "```", format_table(rows), "```", "",
              "Summary of that table:", "", "```", format_summary(s), "```", "", _outlier_note(rows), "",

@@ -38,12 +38,14 @@ Model (all times in microseconds)
   dram  = mem_latency + 128 * lines / bandwidth(S)
           bandwidth(S) falls from bw_cache to bw_dram as the traffic S = 128 * unique lines grows past cache_s0
   alu   = max(throughput, serial) + drain
-          serial     = max(iters * t_iter, steps * t_step + iters * t_loop) + load_waits * l1
+          serial     = max(iters * t_iter, steps * t_step + iters * t_loop + load_waits * l1 + spread * t_line)
                        + sum over buffers of line_waits_b * miss_latency(span_b)          (what one thread cannot skip)
           iters      = branches of the busiest thread (per_thread_max): the loop iterations it runs
           steps      = (fp32 + fp16 + int + c_trans * transcendental) / ilp of the busiest thread: its dependent steps
                        (a half<->float conversion is no step: it rides on its load or arithmetic op)
           load_waits = loads / lilp of the busiest thread: the times it stalls for a load that hits the L1
+          spread     = sum over buffers of (simd_lines - simd_accesses) / simdgroups: the cache lines beyond the first that
+                       one SIMD-group's accesses touch (0 when the 32 lanes of every access share a line)
           line_waits = cache lines one thread fetches one after another: for each buffer, lines_read / threads - 1 (not below 0)
           span_b     = address span of the lines read from the buffer (counters span_lines_read * 128; lines_read * 128 when absent)
           miss_latency(S) = mem_latency + (slc_latency - mem_latency) * past(S, l2_cap) + (dram_latency - slc_latency) * past(S, slc_cap)
@@ -233,6 +235,8 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
     # ---- DRAM
     total_lines = 0.0
     line_wait_us = 0.0                       # time a thread waits for the lines it fetches one after the other, beyond the first of each buffer
+    spread_lines = 0.0                       # lines beyond the first that the SIMD-group accesses touched, summed over buffers
+    spread_known = True                      # False when a buffer lacks simd_accesses or simd_lines
     bufs = k.get("buffers")
     if isinstance(bufs, dict) and bufs:
         for idx, b in bufs.items():
@@ -240,6 +244,11 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
             if lr is None or lw is None:
                 raise ValueError(f"buffers[{idx}] needs lines_read and lines_written")
             total_lines += lr + lw
+            sa, sl = _num(b, "simd_accesses", f"buffers[{idx}]"), _num(b, "simd_lines", f"buffers[{idx}]")
+            if sa is not None and sl is not None:
+                spread_lines += max(0.0, sl - sa)
+            else:
+                spread_known = False
             waits = max(0.0, lr / max(threads, 1) - 1.0)
             if waits:
                 span = _num(b, "span_lines_read", f"buffers[{idx}]")
@@ -305,9 +314,19 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
                     assumptions.append("alu: no load count in ops; the wait for L1 loads is omitted")
                     lower_alu = True
                 load_waits = (tv.get("loads") or 0.0) / lilp
-                if prior_ok("alu", "t_iter_ns", "t_step_ns", "t_loop_ns", "l1_ns", *(MISS_CONSTS if line_wait_us else ())):
-                    serial = (max(iters * c["t_iter_ns"], steps * c["t_step_ns"] + iters * c["t_loop_ns"]) * 1e-3
-                              + load_waits * c["l1_ns"] * 1e-3 + line_wait_us)
+                # an access whose 32 lanes touch several cache lines is served one line after another: each line beyond the
+                # first costs t_line, in the SIMD-group that made the access (SIMD-groups sharing a core do not slow each other)
+                sgs = _num(k, "simdgroups")
+                if not spread_known or (spread_lines and not sgs):
+                    assumptions.append("alu: no simd_accesses, simd_lines or simdgroups counter; the cost of accesses spread over several lines is omitted")
+                    lower_alu = True
+                xlines = spread_lines / sgs if sgs and spread_known else 0.0
+                if prior_ok("alu", "t_iter_ns", "t_step_ns", "t_loop_ns", "l1_ns", "t_line_ns", *(MISS_CONSTS if line_wait_us else ())):
+                    # the thread issues in order, so a load it waits for holds up everything after it: the waits sit on the
+                    # same path as the dependent steps, and the loop control (t_iter) runs beside the whole of it
+                    serial = (max(iters * c["t_iter_ns"],
+                                  steps * c["t_step_ns"] + iters * c["t_loop_ns"] + load_waits * c["l1_ns"] + xlines * c["t_line_ns"]) * 1e-3
+                              + line_wait_us)
                 else:
                     serial = 0.0
                 # a GPU full of threads: the arithmetic at the full-GPU rate, or the loop iterations at the rate the GPU

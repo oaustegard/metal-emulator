@@ -1,0 +1,86 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep6_l1_spread_m08",
+ "description": "One SIMD-group, 4096 iterations of one load per lane hitting the L1; each access touches 8 distinct 128-byte lines.",
+ "source": "kernels.metal",
+ "kernel": "l1_spread",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   1,
+   1,
+   1
+  ],
+  "threadgroup": [
+   32,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "inline": [
+    [
+     "u32",
+     32
+    ],
+    [
+     "u32",
+     32
+    ],
+    [
+     "u32",
+     4096
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "u32",
+     8
+    ],
+    [
+     "u32",
+     0
+    ]
+   ]
+  },
+  "1": {
+   "fill": "unit_f32",
+   "count": 1024
+  },
+  "2": {
+   "fill": "zeros",
+   "bytes": 128
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "rtol": 0.001,
+   "atol": 0.01,
+   "check_indices": [
+    0,
+    1,
+    31
+   ]
+  }
+ ],
+ "meta": {
+  "sweep6": {
+   "kind": "l1_spread",
+   "lines_per_access": 8,
+   "dependent_loads": false
+  }
+ }
+}

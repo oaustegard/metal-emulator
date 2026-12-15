@@ -1,0 +1,32 @@
+{
+ "format": "metal-batch/1",
+ "description": "Loads that hit the L1: lines per SIMD-group access, dependent chains, extra steps after a load (validation/README.md \"sweep6\"); the first job only warms the GPU.",
+ "jobs": [
+  "sweep6_warm.json",
+  "sweep6_l1_spread_m01.json",
+  "sweep6_l1_spread_m02.json",
+  "sweep6_l1_spread_m04.json",
+  "sweep6_l1_spread_m08.json",
+  "sweep6_l1_spread_m16.json",
+  "sweep6_l1_spread_m32.json",
+  "sweep6_l1_chase_lanes_m01.json",
+  "sweep6_l1_chase_lanes_m32.json",
+  "sweep6_l1_chase_e0.json",
+  "sweep6_l1_chase_e4.json",
+  "sweep6_l1_chase_e8.json",
+  "sweep6_l1_spread_m32_g1x64.json",
+  "sweep6_l1_spread_m32_g1x128.json",
+  "sweep6_l1_spread_m32_g1x256.json",
+  "sweep6_l1_spread_m32_g2x32.json",
+  "sweep6_l1_spread_m32_g4x64.json",
+  "sweep6_l1_spread_m01_g4x64.json",
+  "sweep6_l1_set08kb_g4x64.json",
+  "sweep6_l1_set16kb_g4x64.json",
+  "sweep6_l1_set32kb_g4x64.json",
+  "sweep6_l1_set32kb_g1x256.json",
+  "sweep6_reread_r0032.json",
+  "sweep6_reread_r0064.json",
+  "sweep6_ref_chase_l1_16kb.json",
+  "sweep6_ref_matvec_reread_f32_r0256.json"
+ ]
+}

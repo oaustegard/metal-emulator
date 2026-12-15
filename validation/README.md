@@ -12,7 +12,7 @@ reads), so `compare.py` can diff it against the Mac or a reference. Use `run_emu
 
     validation/gen_jobs.py        schema, validator, buffer generators, job generators, references
     validation/jobs/              job sets: calib/ (38 jobs + kernels.metal + reference.json), sweep/ (41), sweep2/ (8), sweep3/ (6),
-                                  sweep4/ (20), sweep5/ (17), erisinky/ (23), probes/ (2)
+                                  sweep4/ (20), sweep5/ (17), sweep6/ (26), erisinky/ (23), probes/ (2)
     validation/mac/               metal_run.swift, README (what the M5 session runs), check.sh, stub/
     validation/run_emulator.py    runs jobs in the emulator, writes the Mac's output layout plus report.json
     validation/compare.py         per-job comparison, exit status nonzero on mismatch
@@ -93,6 +93,8 @@ A *job set* is a directory of job files with its own `batch.json` (a list of job
 - **sweep2** (`sweep2/`, 8 jobs) and **sweep3** (`sweep3/`, 6 jobs): single-term measurements for the timing model, described in the sections sweep2 and sweep3.
 - **sweep4** (`sweep4/`, 20 jobs) and **sweep5** (`sweep5/`, 17 jobs): dispatches that load what the previous dispatch stored, and loops of dependent steps at several
   chain lengths and grid sizes, described in the sections sweep4 and sweep5.
+- **sweep6** (`sweep6/`, 26 jobs): loads that hit the L1, by dependence, extra ops after the load, lines per SIMD-group access, SIMD-groups per core and
+  working set, described in the section sweep6.
 - **root batch**: `validation/jobs/batch.json`, which lists calib and sweep, 79 jobs. The other sets have their own batch files.
 - `probes/` has two jobs whose answer only the Mac can give (`meta.mac_decides`; `probes/batch.json`): `probe_half_fma` compares scalar half `a*a+c`, half4 `av*av+cv` and `fma`, and
   `probe_half4_times_float` shows the type and precision of `half4 * float` (result size and bytes). The emulator's choices are in each job's `meta.emulator_expected`; they
@@ -104,7 +106,7 @@ The emulator runs the calib jobs except the 64 MB and 256 MB variants (34 of 38,
 
 ### Result directories
 
-Eleven Mac runs (`metal_run`, built and run as in `validation/mac/README.md`, on an M5 Max, macOS 27.2.1) hold the timings the model is fitted to. Each is a directory
+Seventeen Mac runs (`metal_run`, built and run as in `validation/mac/README.md`, on an M5 Max, macOS 27.2.1) hold the timings the model is fitted to. Each is a directory
 under `validation/results/` with a `results.json` and the output buffers. "Bridge" means the job was submitted through the native bridge runner: a program on the Mac
 that picks jobs up from the GitHub repo `oaustegard/gpu-bridge-comms`, runs `metal_run` on them and returns the results.
 
@@ -117,23 +119,25 @@ that picks jobs up from the GitHub repo `oaustegard/gpu-bridge-comms`, runs `met
 | `2026-12-15-m5max-sweep4-run1`, `-run2`, `-run3` | the 20 sweep4 jobs three times, through the bridge; their first eight jobs ran on a GPU coming out of idle (sweep4) |
 | `2026-12-15-m5max-sweep4-warm1`, `-warm2` | the eight sweep4 dispatch jobs after two heavy ones (`sweep4_dep8_f32_t14`, `sweep4_dep8_f32_t18`), through the bridge |
 | `2026-12-15-m5max-sweep5-run1`, `-run2` | the 17 sweep5 jobs twice, through the bridge |
+| `2026-12-15-m5max-sweep6-run1` to `-run6` | sweep6 through the bridge: runs 1 and 2 the first 14 jobs, runs 3 and 4 also the six SIMD-group jobs (20), runs 5 and 6 all 26 |
 
 The directories `2026-12-12-m5max-erisinky` and `2026-12-12-m5max-probes` hold the erisinky and probe jobs; the timing model does not use them.
 
 ### Job counts
 
-79 root-batch jobs (38 calib + 41 sweep) + 8 sweep2 + 6 sweep3 + 20 sweep4 + 17 sweep5 = **130 jobs**. Four are not timing cases: `calib_fill_f32` and
-`calib_fill_f16` only fill a buffer, `sweep5_warm` only warms the GPU, and `calib_tiny` was measured only on a GPU coming out of idle (sweep4). The fit has **126 cases**.
+79 root-batch jobs (38 calib + 41 sweep) + 8 sweep2 + 6 sweep3 + 20 sweep4 + 17 sweep5 + 26 sweep6 = **156 jobs**. Five are not timing cases: `calib_fill_f32` and
+`calib_fill_f16` only fill a buffer, `sweep5_warm` and `sweep6_warm` only warm the GPU, and `calib_tiny` was measured only on a GPU coming out of idle (sweep4). The fit has
+**151 cases**.
 
 ## Timing model (`metalemu/timing.py`)
 
-`docs/DESIGN.md` "Timing model (WP-F)" owns the equations, the constants' meaning and the accuracy. This section covers use; the sweep2 to sweep5 and Fit sections cover the data.
+`docs/DESIGN.md` "Timing model (WP-F)" owns the equations, the constants' meaning and the accuracy. This section covers use; the sweep2 to sweep6 and Fit sections cover the data.
 
 Terms used in these sections. *Threadgroup*: threads that share threadgroup memory and barriers; a *SIMD-group* is its 32-lane lockstep unit. *Pass*: one command buffer of
 `inner` dispatches of one kernel (`inner` is set as in Timing semantics); the model predicts the GPU time of one of them. *`checked` build*: the emulator build with the detectors on, which supplies
 the line counters; *`fast`* is the build without them. *Op counts*: ALU instructions per thread by kind (fp32, fp16, int, ...), measured by an emulator build with `ops=True`.
 *`lower_bound`*: a prediction is `True` when a counter was missing and the figure is a minimum. *`assumptions`*: the list of strings saying which term was left out and why.
-*`p.k`*: field `k` of the parameter block `P` that buffer 0 holds in the sweep2 to sweep5 jobs, the loop count of the kernel.
+*`p.k`*: field `k` of the parameter block `P` that buffer 0 holds in the sweep2 to sweep6 jobs, the loop count of the kernel.
 
 Predict: `python3 -m metalemu.timing predict REPORT.json` takes the `<job>/report.json` that `run_emulator.py` writes (`--ops OPS.json` supplies op counts kept
 in a separate file); `python3 -m metalemu.timing predict --job JOB.json [--measured RESULTS.json]` instead runs the job in the emulator (lines and ops counters on) and
@@ -146,15 +150,16 @@ Op-count convention (`metalemu.timing_calib.analytic` is the hand-derived cross-
 supplies `ilp` and `lilp` for every kernel): ALU instructions per thread; loop counters and address arithmetic count as `int`; loads and stores are not arithmetic and are
 counted apart (`loads`, `stores`); `branches` counts the conditional branches executed, one per loop iteration plus the tests around the loop. `ilp` is the ALU instructions of
 one loop iteration, loop counter and compare included, over the dependent path of the iteration's data, loop control excluded: `dep8_f32` (sweep4) has 8 multiply-adds and 2
-loop-control ops per iteration on a path of 8, so `ilp` = 10 / 8 = 1.25. `lilp` is the loads a thread has in flight together (default `ilp`). The rate constants are tied to this convention.
+loop-control ops per iteration on a path of 8, so `ilp` = 10 / 8 = 1.25. In a loop that loads, the path runs from the load's address through the ops that use the
+loaded value (DESIGN.md, Inputs). `lilp` is the loads a thread has in flight together (default `ilp`). The rate constants are tied to this convention.
 
 Fit: `python3 -m metalemu.timing fit` fits the constants.
-- `--runs` takes Mac result files, each the `results.json` that `metal_run` wrote (default: the eleven runs of Result directories). Measurements listed in `COLD`
+- `--runs` takes Mac result files, each the `results.json` that `metal_run` wrote (default: the seventeen runs of Result directories). Measurements listed in `COLD`
   (`metalemu/timing_calib.py`) are skipped: see Fit, cold start.
-- `--jobs` takes the job directories those runs measured (default: `validation/jobs` and `validation/jobs/sweep2` to `sweep5`). A job measured in several runs gets the mean of their times.
-  The sweep2 to sweep5 jobs exist only in their own runs. To score one root-batch run, give it with the sweep2 run: `fit --runs RUN_A validation/results/2026-12-13-m5max-sweep2/results.json`.
+- `--jobs` takes the job directories those runs measured (default: `validation/jobs` and `validation/jobs/sweep2` to `sweep6`). A job measured in several runs gets the mean of their times.
+  The sweep2 to sweep6 jobs exist only in their own runs. To score one root-batch run, give it with the sweep2 run: `fit --runs RUN_A validation/results/2026-12-13-m5max-sweep2/results.json`.
 - `--counters DIR` takes the counters from `run_emulator.py` output (`<job>/report.json`); without it the fit uses `metalemu.timing_calib.analytic`. The stored fit
-  uses `validation/data/calib-counters`, the emulator run of all 130 jobs with `--ops`; `validation/export_counters.py` copies a run's reports there.
+  uses `validation/data/calib-counters`, the emulator run, with `--ops`, of every job but `sweep6_warm`; `validation/export_counters.py` copies a run's reports there.
 - `--write` stores the constants; `--report README` rewrites the generated block of Fit. To evaluate constants fitted on one run against another:
   `fit --runs RUN_A --constants /tmp/c.json --write`, then `fit --runs RUN_B --constants /tmp/c.json --no-fit`.
 
@@ -184,7 +189,9 @@ Both measure a line held by the L2 or system-level cache and agree to 0.5%. The 
 
 Arithmetic behind the fitted constants (the fit uses all jobs; these are direct readings):
 - per dependent line miss, this access pattern: the 16 KB walk visits 128 lines (127 waits after the first), the 16 MB walk 4096 (4095): (407.85 - 149.00) us / (4095 - 127) = 65.2 ns. This is the `miss_latency` of a 512 KB span (60 ns in the fit).
-- L1 hit: the 16 KB step is 36.38 ns (148.996 us / 4096) and `matvec_reread` 48.65 ns per iteration (199.27 us / 4096), each a loop of a few dependent integer ops around one L1 hit. The model gives both the same 40 ns: the loop floor `t_iter` (13.1 ns), which a path of 1 to 3 steps does not exceed, plus one `l1` (26.8 ns). The fit splits the difference, +15% and -17%; no constant of the model separates the two.
+- L1 hit: the 16 KB step is 36.38 ns (148.996 us / 4096) and `matvec_reread` 48.65 ns per iteration (199.27 us / 4096), each a loop of a few dependent integer ops around one L1 hit. The model gives the chase 37.8 ns and `matvec_reread` 49.9 ns (+3.9% and +2.6%): the L1 wait and the
+ops after it on one path, plus, for `matvec_reread`, the 31 extra lines of each access to `w` and its second load (`x`), which costs a third of a wait. sweep6 measures each of
+those parts.
 - loop iteration: `alu2_f32` (2 dependent multiply-adds per iteration) takes 13.86 ns per iteration and `alu_f32` at the same grid (`sweep_alu_f32_t14`, 2^14 threads) 13.9 ns, so the second dependent multiply-add costs nothing: below 4 steps an iteration costs the loop floor, which sweep4 and sweep5 measure (13.2 ns). `alu_ilp4_f32` (four independent chains) is 8% slower than `alu2_f32`: issue rate, not latency.
 - dispatch: `tiny_store` 0.805 us, `tiny_copy` 0.994 us (a device load adds 0.19 us). `calib_tiny`, which loads what the previous dispatch stored, measured 2.58 and 1.76 us, each time as the first job of its batch; sweep4 measures the same kernel at 0.99 us on a warm GPU. Fitted `t_dispatch_us` 0.63.
 
@@ -258,7 +265,7 @@ agree within 1%. At 2^10 threads, where the GPU is far from full:
 | `dep32_f32` | 32 | 186.18 | 45.5 |
 
 An iteration costs 13.2 ns up to 4 dependent ops, the loop control alone (counter, compare, branch), then 5.75 ns plus 1.24 ns per dependent op, float and integer alike.
-These are the starting values of `t_iter_ns`, `t_loop_ns` and `t_step_ns`; the fit gives 13.1, 5.73 and 1.23. A second chain of 8 adds 1.9 ns per iteration, which the model
+These are the starting values of `t_iter_ns`, `t_loop_ns` and `t_step_ns`; the fit gives 13.1, 5.91 and 1.22. A second chain of 8 adds 1.9 ns per iteration, which the model
 does not charge: it predicts `dep8x2_f32` at the time of `dep8_f32` (-10%).
 
 Across grid sizes (us, and in brackets ps per thread and iteration, the time over threads times 4096):
@@ -276,6 +283,45 @@ the time grows with the threads, and the cost per thread and iteration falls tow
 (1.4e12 iterations per second). In between the time is above both bounds: `dep8_f32` at 2^14 takes 119.5 us where its serial time is 64 us and its throughput time 68 us.
 DESIGN.md "Timing model (WP-F)" gives the ALU term that follows from these tables.
 
+### sweep6
+
+`validation/jobs/sweep6` holds 25 jobs of loads that hit the L1, and `sweep6_warm` (the sweep5 warm-up job, run first; not a case). Every thread runs `p.k` = 4096
+iterations; `meta.sweep6.kind` names the kind:
+
+- `l1_chase_ext` (`l1_chase_e0`, `_e4`, `_e8`): one thread follows indices through a 4 KB buffer, each address computed from the previous load, with 0, 8 or 16 more
+  dependent integer ops (`x = (x ^ c) + e`, two per step) between a load and the next address.
+- `l1_chase_lanes` (`_m01`, `_m32`): one SIMD-group chases the same way; each access of the group touches 1 or 32 lines.
+- `l1_spread` (`_m01` to `_m32`): one SIMD-group sums loads whose addresses depend only on the loop counter; each access touches 1 to 32 lines. The `_g<groups>x<threads>`
+  variants run the same loop on 1 to 4 threadgroups of 32 to 256 threads, 1 to 8 SIMD-groups per threadgroup.
+- `l1_set` (`l1_set08kb_g4x64` to `l1_set32kb_g1x256`): `l1_spread` at 32 lines per access, with 256 threads covering 8, 16 or 32 KB of lines.
+- `reread` (`reread_r0032`, `_r0064`): the sweep2 kernel `matvec_reread_f32` at 32 and 64 rows (sweep2 has 256). Each access of `w` touches 32 lines; `x` is a second
+  load of one line, shared by the SIMD-group.
+- `reference`: `sweep2_chase_l1_16kb` and `sweep2_matvec_reread_f32_r0256` again, to tie these runs to the sweep2 run.
+
+Every run passes `compare.py` against the emulator, and a job's runs agree within 1.6%. Mean over the runs that measured each job, and per iteration (the time over 4096):
+
+| job | lines per access | us | ns per iteration |
+|---|---|---|---|
+| `l1_chase_e0`, `_e4`, `_e8` | 1 | 139.94, 181.13, 221.50 | 34.2, 44.2, 54.1 |
+| `l1_chase_lanes_m01`, `_m32` | 1, 32 | 140.19, 153.73 | 34.2, 37.5 |
+| `l1_spread_m01`, `_m02`, `_m04`, `_m08`, `_m16`, `_m32` | 1 to 32 | 150.98, 151.21, 151.19, 153.90, 161.51, 169.22 | 36.9, 36.9, 36.9, 37.6, 39.4, 41.3 |
+| `l1_spread_m32` on 64 to 256 threads (five jobs) | 32 | 168.28 to 169.84 | 41.1 to 41.5 |
+| `l1_spread_m01_g4x64` | 1 | 151.40 | 37.0 |
+| `l1_set08kb_g4x64`, `16kb_g4x64`, `32kb_g4x64`, `32kb_g1x256` | 32 | 170.60, 168.22, 168.00, 168.83 | 41.6, 41.1, 41.0, 41.2 |
+| `reread_r0032`, `_r0064`, `ref_matvec_reread_f32_r0256` | 32 | 204.69, 213.70, 201.84 | 50.0, 52.2, 49.3 |
+| `ref_chase_l1_16kb` | 1 | 148.26 | 36.2 |
+
+- A load that hits the L1 and the ops that use it add in one path: each extra dependent op after the load costs 1.24 ns ((54.1 - 34.2) / 16), the `t_step` of the
+  arithmetic loops.
+- Independent loads are not overlapped across iterations: `l1_spread_m01` (36.9 ns) is about as slow as the chase (34.2 ns), although no address waits for a load.
+- Lines per access: 2 and 4 lines cost nothing measurable; from 8 lines on, each line beyond the first adds about 0.14 ns ((41.3 - 36.9) / 31). In the chase it is
+  0.11 ns ((37.5 - 34.2) / 31).
+- SIMD-groups sharing a core (1 to 8 per threadgroup, 1 to 4 threadgroups) and working sets of 4 to 32 KB leave the time per iteration unchanged.
+- `matvec_reread_f32` takes 8 to 11 ns per iteration more than `l1_spread_m32`, which has the same lines per access and one load fewer: its second load costs about a third
+  of an L1 wait. `HAND` gives the kernel `lilp` = 2 loads / 1.33 waits = 1.5.
+
+DESIGN.md "Timing model (WP-F)" turns these into the model: the L1 wait sits on the dependent path, and `t_line_ns` charges each line beyond the first.
+
 ### Fit
 
 The generated block at the end of this section (between the `fit-report` markers, written by `python3 -m metalemu.timing fit --report validation/README.md`) holds the hold-out rule, the per-case table,
@@ -286,25 +332,25 @@ Which fit each number comes from:
 
 | number | fit | training set |
 |---|---|---|
-| per-case table and its summary | the stored constants, `timing_constants.json` | all eleven runs, the 87 in-sample cases; the measured time is the mean of the runs that measured the job |
-| leave-one-family-out table | one refit per family | all eleven runs, every family but the one left out |
+| per-case table and its summary | the stored constants, `timing_constants.json` | all seventeen runs, the 104 in-sample cases; the measured time is the mean of the runs that measured the job |
+| leave-one-family-out table | one refit per family | all seventeen runs, every family but the one left out |
 | 2 GB hold-out | one refit | every case but `sweep3_chase_2gb` |
 
-The target (DESIGN.md "Timing model (WP-F)", Accuracy) is a median under 25% in every family left out; it holds for all twelve families. Single cases can be worse than their
-family's median: `dep` left out misses `sweep5_dep32_f32_t10` by +86%, because without the dep family no case has a chain long enough to fix `t_step_ns`, and `triad` left
-out misses `calib_triad_f32_4mb` by -27%. The sweep2 and sweep3 families are never left out, because each is the only data for the constants it measures.
+The target (DESIGN.md "Timing model (WP-F)", Accuracy) is a median under 25% in every family left out; it holds for all thirteen families. Single cases can be worse than their
+family's median: `dep` left out misses `sweep5_dep8_f32_t11` by +37.5%, because without the dep family `t_loop_ns` rests on the L1 loops, where it trades against `l1_ns`
+(11.9 ns and 19.3 ns in that fit, against 5.9 ns and 24.9 ns stored), and `triad` left out misses `calib_triad_f32_4mb` by -26.5%. The sweep2 and sweep3 families are never left out, because each is the only data for the constants it measures.
 
 The latency constants of `miss_latency` rest on the six sweep3 chases and the three sweep2 chases, and several curves fit those nine equally well. Unconstrained, the fit from the
 starting values reaches one with DRAM faster than the system-level cache (`slc_latency` 307 ns, `dram_latency` 187 ns), and from other starting values one with the levels in
 order at other sizes (`slc_cap` 3.9 MB, `slc_latency` 122 ns, `dram_latency` 307 ns); their summed squared log errors are within 0.1% of each other. The fit therefore requires
-`mem_latency <= slc_latency <= dram_latency` (`ORDERED` in `metalemu/timing_calib.py`). The stored values (`slc_cap` 126 MB, `slc_latency` 304 ns, `dram_latency` 478 ns)
+`mem_latency <= slc_latency <= dram_latency` (`ORDERED` in `metalemu/timing_calib.py`). The stored values (`slc_cap` 129 MB, `slc_latency` 316 ns, `dram_latency` 488 ns)
 are one curve through the nine chases, not separate measurements of each cache level.
 
 <!-- fit-report:begin (generated by python3 -m metalemu.timing fit --report validation/README.md) -->
 
-Runs fitted against (directories under `validation/results/`): 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2 (calib, sweep and sweep2 to sweep5 jobs, M5 Max, macOS 27.2.1). The constants are fitted on all of these runs together, and the `measured us` column is the mean of the median GPU times of the runs. 126 cases: 87 in-sample, 39 held out (the two `calib_fill` jobs only check outputs, `sweep5_warm` only warms the GPU, and `calib_tiny` was only measured cold: none is a timing case). `error` is predicted over measured minus 1; `run spread` is (max - min) / mean of a case's times over the runs that measured it (0 for a case measured once); `binding` is the model's largest term. Counters and op counts are measured by the emulator (`run_emulator.py --ops`, stored in `validation/data/calib-counters`, fitted with `--counters`); only `ilp` and `lilp` are hand-set (`metalemu.timing_calib.HAND`).
+Runs fitted against (directories under `validation/results/`): 2026-12-12-m5max, 2026-12-13-m5max-bridge, 2026-12-13-m5max-sweep2, 2026-12-13-m5max-sweep3, 2026-12-15-m5max-sweep4-run1, 2026-12-15-m5max-sweep4-run2, 2026-12-15-m5max-sweep4-run3, 2026-12-15-m5max-sweep4-warm1, 2026-12-15-m5max-sweep4-warm2, 2026-12-15-m5max-sweep5-run1, 2026-12-15-m5max-sweep5-run2, 2026-12-15-m5max-sweep6-run1, 2026-12-15-m5max-sweep6-run2, 2026-12-15-m5max-sweep6-run3, 2026-12-15-m5max-sweep6-run4, 2026-12-15-m5max-sweep6-run5, 2026-12-15-m5max-sweep6-run6 (calib, sweep and sweep2 to sweep6 jobs, M5 Max, macOS 27.2.1). The constants are fitted on all of these runs together, and the `measured us` column is the mean of the median GPU times of the runs. 151 cases: 104 in-sample, 47 held out (the two `calib_fill` jobs only check outputs, `sweep5_warm` and `sweep6_warm` only warm the GPU, and `calib_tiny` was only measured cold: none is a timing case). `error` is predicted over measured minus 1; `run spread` is (max - min) / mean of a case's times over the runs that measured it (0 for a case measured once); `binding` is the model's largest term. Counters and op counts are measured by the emulator (`run_emulator.py --ops`, stored in `validation/data/calib-counters`, fitted with `--counters`); only `ilp` and `lilp` are hand-set (`metalemu.timing_calib.HAND`).
 
-Hold-out rule: Within each family of cases, ordered by size (copy and triad: MB per buffer; threadgroup sweeps: threads per group; matvec: token columns; sweeps: log2 size), the cases at positions 1, 4, 7, ... (0-based) are held out; the rest are in-sample. The rule was fixed before any fit. The first case of every family is in-sample, which keeps the tiny-dispatch and 32-thread-group anchors in the fit.
+Hold-out rule: Within each family of cases, ordered by size (copy and triad: MB per buffer; threadgroup sweeps: threads per group; matvec: token columns; sweeps: log2 size; the sweep6 L1 loops: kind, then the parameter swept), the cases at positions 1, 4, 7, ... (0-based) are held out; the rest are in-sample. The rule was fixed before any fit. The first case of every family is in-sample, which keeps the tiny-dispatch and 32-thread-group anchors in the fit.
 
 Cold start: Measured while the GPU clock was still rising from idle: calib_tiny, the first job of the calib batch, in 2026-12-12-m5max and 2026-12-13-m5max-bridge, and the first eight sweep4 dispatch jobs in 2026-12-15-m5max-sweep4-run1 to run3 (sweep4-warm1 and warm2 measure them after a warm-up). These measurements are left out of every fit.
 
@@ -313,168 +359,194 @@ Per case, for the stored constants (the fit on all of the runs named at the star
 ```
 case                         family        split     measured us  predicted us    error run spread  binding
 -----------------------------------------------------------------------------------------------------------
-calib_copy_f32_4mb           copy          fit             11.38         11.49    +1.0%       3.1%  launch
-calib_copy_f32_64mb          copy          held-out       247.06        239.94    -2.9%       0.4%  dram
-calib_copy_f32_256mb         copy          fit            984.29       1070.45    +8.8%       0.3%  dram
-calib_triad_f32_4mb          triad         fit             19.43         16.39   -15.7%       7.5%  dram
-calib_triad_f32_64mb         triad         held-out       369.51        395.22    +7.0%       0.5%  dram
-calib_triad_f32_256mb        triad         fit           1805.81       1583.23   -12.3%      36.5%  dram
-calib_alu_f32                alu           fit          11462.96      11359.21    -0.9%       0.4%  alu
-calib_alu_f16                alu           held-out     11484.37      11359.21    -1.1%       0.5%  alu
-calib_alu_u32                alu           fit          11371.84      11359.22    -0.1%       0.5%  alu
-calib_tg_alu_f32_wg32        tg_alu        fit          11455.39      11359.21    -0.8%       0.8%  alu
-calib_tg_alu_f32_wg128       tg_alu        held-out     11456.16      11359.21    -0.8%       0.9%  alu
-calib_tg_alu_f32_wg256       tg_alu        fit          11461.68      11359.21    -0.9%       1.0%  alu
-calib_tg_alu_f32_wg512       tg_alu        fit          11492.53      11359.21    -1.2%       1.1%  alu
-calib_tg_alu_f32_wg1024      tg_alu        held-out     11519.53      11359.21    -1.4%       1.3%  alu
-calib_tg_copy_f32_wg32       tg_copy       fit            365.18        348.24    -4.6%       2.2%  launch
-calib_tg_copy_f32_wg128      tg_copy       held-out       252.86        239.94    -5.1%       6.4%  dram
-calib_tg_copy_f32_wg256      tg_copy       fit            250.93        239.94    -4.4%       5.5%  dram
-calib_tg_copy_f32_wg512      tg_copy       fit            250.69        239.94    -4.3%       4.1%  dram
-calib_tg_copy_f32_wg1024     tg_copy       held-out       251.73        239.94    -4.7%       6.9%  dram
-calib_matvec_f32_1           matvec_f32    fit            418.88        443.08    +5.8%       4.0%  dram
-calib_matvec_f32_2           matvec_f32    held-out       437.57        443.20    +1.3%       4.8%  dram
-calib_matvec_f32_3           matvec_f32    fit            416.82        443.34    +6.4%       5.5%  dram
-calib_matvec_f32_4           matvec_f32    fit            421.03        443.48    +5.3%       2.9%  dram
-calib_matvec_f32_5           matvec_f32    held-out       427.43        443.63    +3.8%       2.0%  dram
-calib_matvec_f32_6           matvec_f32    fit            420.71        443.79    +5.5%       2.7%  dram
-calib_matvec_f32_7           matvec_f32    fit            442.38        443.94    +0.4%       0.3%  dram
-calib_matvec_f32_8           matvec_f32    held-out       443.97        444.09    +0.0%       1.1%  dram
-calib_matvec_f16_1           matvec_f16    fit            241.87        263.68    +9.0%       2.1%  alu
-calib_matvec_f16_2           matvec_f16    held-out       235.73        263.71   +11.9%       1.2%  alu
-calib_matvec_f16_3           matvec_f16    fit            253.26        263.80    +4.2%       3.6%  alu
-calib_matvec_f16_4           matvec_f16    fit            250.80        264.17    +5.3%       0.9%  alu
-calib_matvec_f16_5           matvec_f16    held-out       253.93        265.60    +4.6%       0.4%  alu
-calib_matvec_f16_6           matvec_f16    fit            270.01        270.10    +0.0%       2.7%  alu
-calib_matvec_f16_7           matvec_f16    fit            283.21        282.42    -0.3%       0.9%  alu
-calib_matvec_f16_8           matvec_f16    held-out       300.73        312.22    +3.8%       0.7%  alu
-sweep_copy_f32_n10           sweep_copy    fit              0.87          0.92    +6.1%       1.3%  dispatch
-sweep_copy_f32_n11           sweep_copy    held-out         0.87          0.93    +7.4%       2.1%  dispatch
-sweep_copy_f32_n12           sweep_copy    fit              0.91          0.95    +5.0%       3.3%  dispatch
-sweep_copy_f32_n13           sweep_copy    fit              0.95          0.99    +4.0%       0.2%  dispatch
+calib_copy_f32_4mb           copy          fit             11.38         11.51    +1.2%       3.1%  launch
+calib_copy_f32_64mb          copy          held-out       247.06        241.92    -2.1%       0.4%  dram
+calib_copy_f32_256mb         copy          fit            984.29       1071.86    +8.9%       0.3%  dram
+calib_triad_f32_4mb          triad         fit             19.43         16.56   -14.8%       7.5%  dram
+calib_triad_f32_64mb         triad         held-out       369.51        393.11    +6.4%       0.5%  dram
+calib_triad_f32_256mb        triad         fit           1805.81       1585.39   -12.2%      36.5%  dram
+calib_alu_f32                alu           fit          11462.96      11355.34    -0.9%       0.4%  alu
+calib_alu_f16                alu           held-out     11484.37      11355.34    -1.1%       0.5%  alu
+calib_alu_u32                alu           fit          11371.84      11355.34    -0.1%       0.5%  alu
+calib_tg_alu_f32_wg32        tg_alu        fit          11455.39      11355.34    -0.9%       0.8%  alu
+calib_tg_alu_f32_wg128       tg_alu        held-out     11456.16      11355.34    -0.9%       0.9%  alu
+calib_tg_alu_f32_wg256       tg_alu        fit          11461.68      11355.34    -0.9%       1.0%  alu
+calib_tg_alu_f32_wg512       tg_alu        fit          11492.53      11355.34    -1.2%       1.1%  alu
+calib_tg_alu_f32_wg1024      tg_alu        held-out     11519.53      11355.34    -1.4%       1.3%  alu
+calib_tg_copy_f32_wg32       tg_copy       fit            365.18        348.58    -4.5%       2.2%  launch
+calib_tg_copy_f32_wg128      tg_copy       held-out       252.86        241.92    -4.3%       6.4%  dram
+calib_tg_copy_f32_wg256      tg_copy       fit            250.93        241.92    -3.6%       5.5%  dram
+calib_tg_copy_f32_wg512      tg_copy       fit            250.69        241.92    -3.5%       4.1%  dram
+calib_tg_copy_f32_wg1024     tg_copy       held-out       251.73        241.92    -3.9%       6.9%  dram
+calib_matvec_f32_1           matvec_f32    fit            418.88        437.93    +4.5%       4.0%  dram
+calib_matvec_f32_2           matvec_f32    held-out       437.57        438.46    +0.2%       4.8%  dram
+calib_matvec_f32_3           matvec_f32    fit            416.82        438.81    +5.3%       5.5%  dram
+calib_matvec_f32_4           matvec_f32    fit            421.03        439.09    +4.3%       2.9%  dram
+calib_matvec_f32_5           matvec_f32    held-out       427.43        439.32    +2.8%       2.0%  dram
+calib_matvec_f32_6           matvec_f32    fit            420.71        439.53    +4.5%       2.7%  dram
+calib_matvec_f32_7           matvec_f32    fit            442.38        439.71    -0.6%       0.3%  dram
+calib_matvec_f32_8           matvec_f32    held-out       443.97        439.89    -0.9%       1.1%  dram
+calib_matvec_f16_1           matvec_f16    fit            241.87        258.51    +6.9%       2.1%  alu
+calib_matvec_f16_2           matvec_f16    held-out       235.73        258.97    +9.9%       1.2%  alu
+calib_matvec_f16_3           matvec_f16    fit            253.26        259.32    +2.4%       3.6%  alu
+calib_matvec_f16_4           matvec_f16    fit            250.80        259.95    +3.6%       0.9%  alu
+calib_matvec_f16_5           matvec_f16    held-out       253.93        261.87    +3.1%       0.4%  alu
+calib_matvec_f16_6           matvec_f16    fit            270.01        267.72    -0.8%       2.7%  alu
+calib_matvec_f16_7           matvec_f16    fit            283.21        283.53    +0.1%       0.9%  alu
+calib_matvec_f16_8           matvec_f16    held-out       300.73        321.61    +6.9%       0.7%  alu
+sweep_copy_f32_n10           sweep_copy    fit              0.87          0.92    +5.9%       1.3%  dispatch
+sweep_copy_f32_n11           sweep_copy    held-out         0.87          0.93    +7.2%       2.1%  dispatch
+sweep_copy_f32_n12           sweep_copy    fit              0.91          0.95    +4.8%       3.3%  dispatch
+sweep_copy_f32_n13           sweep_copy    fit              0.95          0.99    +3.9%       0.2%  dispatch
 sweep_copy_f32_n14           sweep_copy    held-out         1.05          1.07    +1.3%       1.0%  dispatch
-sweep_copy_f32_n15           sweep_copy    fit              1.21          1.22    +1.1%       0.2%  dispatch
-sweep_copy_f32_n16           sweep_copy    fit              1.46          1.53    +4.9%       1.3%  launch
-sweep_copy_f32_n17           sweep_copy    held-out         1.82          2.15   +18.3%       0.5%  launch
-sweep_copy_f32_n18           sweep_copy    fit              3.18          3.40    +7.0%       0.2%  launch
-sweep_copy_f32_n19           sweep_copy    fit              5.85          6.10    +4.3%       0.9%  launch
-sweep_copy_f32_n20           sweep_copy    held-out        10.96         11.49    +4.8%       0.1%  launch
-sweep_copy_f32_n21           sweep_copy    fit             22.18         22.35    +0.8%       0.2%  launch
-sweep_copy_f32_n22           sweep_copy    fit             44.67         44.08    -1.3%       0.1%  launch
-sweep_copy_f32_n23           sweep_copy    held-out       117.97         87.53   -25.8%       1.8%  launch
-sweep_copy_f32_n24           sweep_copy    fit            248.30        239.94    -3.4%       2.4%  dram
-sweep_copy_f32_n25           sweep_copy    fit            509.81        535.52    +5.0%       0.3%  dram
-sweep_copy_f32_n26           sweep_copy    held-out       994.51       1070.45    +7.6%       2.2%  dram
-sweep_alu_f32_t05            sweep_alu     fit             54.52         54.48    -0.1%       0.4%  alu
-sweep_alu_f32_t06            sweep_alu     held-out        54.64         54.48    -0.3%       0.1%  alu
-sweep_alu_f32_t07            sweep_alu     fit             54.62         54.48    -0.2%       0.3%  alu
-sweep_alu_f32_t08            sweep_alu     fit             54.73         54.48    -0.4%       0.2%  alu
-sweep_alu_f32_t09            sweep_alu     held-out        54.49         54.48    -0.0%       0.3%  alu
-sweep_alu_f32_t10            sweep_alu     fit             54.41         54.49    +0.1%       0.6%  alu
-sweep_alu_f32_t11            sweep_alu     fit             54.37         54.49    +0.2%       0.7%  alu
-sweep_alu_f32_t12            sweep_alu     held-out        54.25         54.50    +0.5%       0.2%  alu
-sweep_alu_f32_t13            sweep_alu     fit             55.96         54.54    -2.5%       0.9%  alu
-sweep_alu_f32_t14            sweep_alu     fit             57.04         60.84    +6.7%       1.6%  alu
-sweep_alu_f32_t15            sweep_alu     held-out       112.45        119.57    +6.3%       0.5%  alu
-sweep_alu_f32_t16            sweep_alu     fit            222.70        208.08    -6.6%       0.3%  alu
-sweep_alu_f32_t17            sweep_alu     fit            392.65        385.08    -1.9%       0.3%  alu
-sweep_alu_f32_t18            sweep_alu     held-out       775.19        739.08    -4.7%       0.6%  alu
-sweep_alu_f32_t19            sweep_alu     fit           1488.90       1447.09    -2.8%       0.4%  alu
-sweep_alu_f32_t20            sweep_alu     fit           2899.00       2863.11    -1.2%       0.6%  alu
-sweep_alu_f32_t21            sweep_alu     held-out      5764.09       5695.14    -1.2%       1.0%  alu
-sweep_matvec_f32_r0064       sweep_matvec  fit            196.97        179.34    -8.9%       0.4%  alu
-sweep_matvec_f32_r0128       sweep_matvec  held-out       196.97        199.47    +1.3%       0.3%  alu
-sweep_matvec_f32_r0256       sweep_matvec  fit            198.26        207.61    +4.7%       0.2%  alu
-sweep_matvec_f32_r0512       sweep_matvec  fit            216.30        213.00    -1.5%       0.2%  alu
-sweep_matvec_f32_r1024       sweep_matvec  held-out       226.65        222.93    -1.6%       2.6%  alu
-sweep_matvec_f32_r2048       sweep_matvec  fit            244.41        242.80    -0.7%       1.2%  alu
-sweep_matvec_f32_r4096       sweep_matvec  fit            292.73        283.85    -3.0%       1.0%  alu
-sweep2_chase_l1_16kb         sweep2_chase  fit            149.00        171.70   +15.2%       0.0%  alu
-sweep2_chase_slc_16mb        sweep2_chase  fit            407.85        409.14    +0.3%       0.0%  alu
-sweep2_chase_dram_512mb      sweep2_chase  fit            409.75        409.14    -0.1%       0.0%  alu
-sweep2_tiny_store            sweep2_dispatch fit              0.81          0.83    +3.3%       0.0%  dispatch
-sweep2_tiny_copy             sweep2_dispatch fit              0.99          0.89   -10.8%       0.0%  dispatch
-sweep2_alu2_f32              sweep2_alu    fit             56.75         60.85    +7.2%       0.0%  alu
-sweep2_alu_ilp4_f32          sweep2_alu    fit             61.47         60.83    -1.0%       0.0%  alu
-sweep2_matvec_reread_f32_r0256 sweep2_matvec fit            199.27        164.53   -17.4%       0.0%  alu
-sweep3_chase_16kb            sweep3_chase  fit             97.03         89.88    -7.4%       0.0%  alu
-sweep3_chase_1mb             sweep3_chase  fit            272.71        275.28    +0.9%       0.0%  alu
-sweep3_chase_16mb            sweep3_chase  fit            710.52        700.85    -1.4%       0.0%  alu
-sweep3_chase_128mb           sweep3_chase  fit            921.37        893.86    -3.0%       0.0%  alu
-sweep3_chase_512mb           sweep3_chase  fit           1374.88       1376.07    +0.1%       0.0%  alu
-sweep3_chase_2gb             sweep3_chase  fit           1472.94       1471.92    -0.1%       0.0%  alu
-sweep4_tiny_store            sweep4_dispatch fit              0.78          0.83    +7.3%       1.3%  dispatch
-sweep4_tiny_copy             sweep4_dispatch held-out         1.01          0.89   -12.6%       0.8%  dispatch
-sweep4_tiny_rmw              sweep4_dispatch fit              0.99          0.86   -13.6%       3.3%  dispatch
+sweep_copy_f32_n15           sweep_copy    fit              1.21          1.22    +1.2%       0.2%  dispatch
+sweep_copy_f32_n16           sweep_copy    fit              1.46          1.54    +5.2%       1.3%  dram
+sweep_copy_f32_n17           sweep_copy    held-out         1.82          2.16   +18.9%       0.5%  launch
+sweep_copy_f32_n18           sweep_copy    fit              3.18          3.43    +8.1%       0.2%  launch
+sweep_copy_f32_n19           sweep_copy    fit              5.85          6.16    +5.4%       0.9%  launch
+sweep_copy_f32_n20           sweep_copy    held-out        10.96         11.51    +5.0%       0.1%  launch
+sweep_copy_f32_n21           sweep_copy    fit             22.18         22.38    +0.9%       0.2%  launch
+sweep_copy_f32_n22           sweep_copy    fit             44.67         44.13    -1.2%       0.1%  launch
+sweep_copy_f32_n23           sweep_copy    held-out       117.97         87.74   -25.6%       1.8%  launch
+sweep_copy_f32_n24           sweep_copy    fit            248.30        241.92    -2.6%       2.4%  dram
+sweep_copy_f32_n25           sweep_copy    fit            509.81        535.53    +5.0%       0.3%  dram
+sweep_copy_f32_n26           sweep_copy    held-out       994.51       1071.86    +7.8%       2.2%  dram
+sweep_alu_f32_t05            sweep_alu     fit             54.52         54.47    -0.1%       0.4%  alu
+sweep_alu_f32_t06            sweep_alu     held-out        54.64         54.47    -0.3%       0.1%  alu
+sweep_alu_f32_t07            sweep_alu     fit             54.62         54.47    -0.3%       0.3%  alu
+sweep_alu_f32_t08            sweep_alu     fit             54.73         54.47    -0.5%       0.2%  alu
+sweep_alu_f32_t09            sweep_alu     held-out        54.49         54.47    -0.0%       0.3%  alu
+sweep_alu_f32_t10            sweep_alu     fit             54.41         54.47    +0.1%       0.6%  alu
+sweep_alu_f32_t11            sweep_alu     fit             54.37         54.48    +0.2%       0.7%  alu
+sweep_alu_f32_t12            sweep_alu     held-out        54.25         54.49    +0.4%       0.2%  alu
+sweep_alu_f32_t13            sweep_alu     fit             55.96         54.53    -2.6%       0.9%  alu
+sweep_alu_f32_t14            sweep_alu     fit             57.04         60.82    +6.6%       1.6%  alu
+sweep_alu_f32_t15            sweep_alu     held-out       112.45        119.48    +6.3%       0.5%  alu
+sweep_alu_f32_t16            sweep_alu     fit            222.70        207.95    -6.6%       0.3%  alu
+sweep_alu_f32_t17            sweep_alu     fit            392.65        384.89    -2.0%       0.3%  alu
+sweep_alu_f32_t18            sweep_alu     held-out       775.19        738.78    -4.7%       0.6%  alu
+sweep_alu_f32_t19            sweep_alu     fit           1488.90       1446.55    -2.8%       0.4%  alu
+sweep_alu_f32_t20            sweep_alu     fit           2899.00       2862.09    -1.3%       0.6%  alu
+sweep_alu_f32_t21            sweep_alu     held-out      5764.09       5693.18    -1.2%       1.0%  alu
+sweep_matvec_f32_r0064       sweep_matvec  fit            196.97        171.92   -12.7%       0.4%  alu
+sweep_matvec_f32_r0128       sweep_matvec  held-out       196.97        192.54    -2.2%       0.3%  alu
+sweep_matvec_f32_r0256       sweep_matvec  fit            198.26        201.13    +1.4%       0.2%  alu
+sweep_matvec_f32_r0512       sweep_matvec  fit            216.30        206.61    -4.5%       0.2%  alu
+sweep_matvec_f32_r1024       sweep_matvec  held-out       226.65        216.65    -4.4%       2.6%  alu
+sweep_matvec_f32_r2048       sweep_matvec  fit            244.41        236.75    -3.1%       1.2%  alu
+sweep_matvec_f32_r4096       sweep_matvec  fit            292.73        279.35    -4.6%       1.0%  alu
+sweep2_chase_l1_16kb         sweep2_chase  fit            149.00        154.76    +3.9%       0.0%  alu
+sweep2_chase_slc_16mb        sweep2_chase  fit            407.85        412.04    +1.0%       0.0%  alu
+sweep2_chase_dram_512mb      sweep2_chase  fit            409.75        412.04    +0.6%       0.0%  alu
+sweep2_tiny_store            sweep2_dispatch fit              0.81          0.83    +3.5%       0.0%  dispatch
+sweep2_tiny_copy             sweep2_dispatch fit              0.99          0.88   -11.0%       0.0%  dispatch
+sweep2_alu2_f32              sweep2_alu    fit             56.75         60.82    +7.2%       0.0%  alu
+sweep2_alu_ilp4_f32          sweep2_alu    fit             61.47         60.82    -1.1%       0.0%  alu
+sweep2_matvec_reread_f32_r0256 sweep2_matvec fit            199.27        204.55    +2.6%       0.0%  alu
+sweep3_chase_16kb            sweep3_chase  fit             97.03         84.22   -13.2%       0.0%  alu
+sweep3_chase_1mb             sweep3_chase  fit            272.71        276.26    +1.3%       0.0%  alu
+sweep3_chase_16mb            sweep3_chase  fit            710.52        717.78    +1.0%       0.0%  alu
+sweep3_chase_128mb           sweep3_chase  fit            921.37        901.26    -2.2%       0.0%  alu
+sweep3_chase_512mb           sweep3_chase  fit           1374.88       1375.79    +0.1%       0.0%  alu
+sweep3_chase_2gb             sweep3_chase  fit           1472.94       1471.71    -0.1%       0.0%  alu
+sweep4_tiny_store            sweep4_dispatch fit              0.78          0.83    +7.5%       1.3%  dispatch
+sweep4_tiny_copy             sweep4_dispatch held-out         1.01          0.88   -12.8%       0.8%  dispatch
+sweep4_tiny_rmw              sweep4_dispatch fit              0.99          0.86   -13.5%       3.3%  dispatch
 sweep4_tiny_rmw_auto         sweep4_dispatch fit              1.02          0.86   -15.9%       7.6%  dispatch
 sweep4_raw_far               sweep4_dispatch held-out         0.99          0.86   -13.6%       1.6%  dispatch
-sweep4_rmw_32                sweep4_dispatch fit              0.83          0.91    +9.8%       1.5%  dispatch
-sweep4_rmw_1k                sweep4_dispatch fit              0.88          0.92    +5.1%       0.1%  dispatch
-sweep4_copy_1k               sweep4_dispatch held-out         0.87          0.92    +6.5%       0.1%  dispatch
-sweep4_rmw_4mb               sweep4_dispatch fit             11.25         11.49    +2.1%       0.1%  launch
-sweep4_copy_4mb              sweep4_dispatch fit             11.20         11.49    +2.6%       0.0%  launch
-sweep4_dep4_f32_t05          dep           fit             54.63         54.54    -0.2%       0.5%  alu
-sweep4_dep1_f32_t10          dep           held-out        54.09         54.48    +0.7%       0.0%  alu
-sweep4_dep1_u32_t10          dep           fit             54.07         54.53    +0.8%       0.0%  alu
-sweep4_dep2_f32_t10          dep           fit             54.08         54.51    +0.8%       0.1%  alu
-sweep4_dep4_f32_t10          dep           held-out        54.10         54.55    +0.8%       0.2%  alu
-sweep4_dep4_u32_t10          dep           fit             64.25         64.80    +0.9%       0.0%  alu
-sweep4_dep8_f32_t10          dep           fit             64.25         64.78    +0.8%       0.1%  alu
-sweep4_dep4x2_f32_t10        dep           held-out        54.12         54.49    +0.7%       0.2%  alu
-sweep5_dep8_u32_t10          dep           fit            105.04        105.26    +0.2%       0.1%  alu
-sweep5_dep16_f32_t10         dep           fit            104.88        105.24    +0.3%       0.0%  alu
-sweep5_dep8x2_f32_t10        dep           held-out        72.09         64.71   -10.2%       0.5%  alu
-sweep5_dep32_f32_t10         dep           fit            186.18        186.20    +0.0%       0.1%  alu
-sweep5_dep8_f32_t11          dep           fit             64.13         64.79    +1.0%       0.0%  alu
-sweep5_dep8_f32_t12          dep           held-out        64.17         64.80    +1.0%       0.1%  alu
-sweep5_dep8_f32_t13          dep           fit             66.77         65.04    -2.6%       0.2%  alu
-sweep5_dep1_f32_t14          dep           fit             56.59         60.84    +7.5%       0.0%  alu
-sweep4_dep8_f32_t14          dep           held-out       119.54        104.64   -12.5%       0.5%  alu
-sweep5_dep32_f32_t14         dep           fit            365.23        361.52    -1.0%       0.4%  alu
-sweep5_dep8_f32_t15          dep           fit            177.99        172.39    -3.1%       0.1%  alu
-sweep5_dep1_f32_t16          dep           held-out       221.08        208.07    -5.9%       0.0%  alu
-sweep5_dep8_f32_t16          dep           fit            304.44        307.88    +1.1%       0.5%  alu
-sweep5_dep8_f32_t17          dep           fit            570.58        578.87    +1.5%       0.1%  alu
-sweep5_dep1_f32_t18          dep           held-out       769.92        739.08    -4.0%       0.0%  alu
-sweep4_dep8_f32_t18          dep           fit           1105.08       1120.85    +1.4%       0.7%  alu
-sweep5_dep8x2_f32_t18        dep           fit           2131.83       2125.10    -0.3%       0.3%  alu
-sweep5_dep32_f32_t18         dep           held-out      4319.93       4202.13    -2.7%       0.8%  alu
+sweep4_rmw_32                sweep4_dispatch fit              0.83          0.91    +9.5%       1.5%  dispatch
+sweep4_rmw_1k                sweep4_dispatch fit              0.88          0.92    +4.9%       0.1%  dispatch
+sweep4_copy_1k               sweep4_dispatch held-out         0.87          0.92    +6.3%       0.1%  dispatch
+sweep4_rmw_4mb               sweep4_dispatch fit             11.25         11.51    +2.3%       0.1%  launch
+sweep4_copy_4mb              sweep4_dispatch fit             11.20         11.51    +2.8%       0.0%  launch
+sweep4_dep4_f32_t05          dep           fit             54.63         54.47    -0.3%       0.5%  alu
+sweep4_dep1_f32_t10          dep           held-out        54.09         54.47    +0.7%       0.0%  alu
+sweep4_dep1_u32_t10          dep           fit             54.07         54.47    +0.7%       0.0%  alu
+sweep4_dep2_f32_t10          dep           fit             54.08         54.47    +0.7%       0.1%  alu
+sweep4_dep4_f32_t10          dep           held-out        54.10         54.47    +0.7%       0.2%  alu
+sweep4_dep4_u32_t10          dep           fit             64.25         65.03    +1.2%       0.0%  alu
+sweep4_dep8_f32_t10          dep           fit             64.25         65.02    +1.2%       0.1%  alu
+sweep4_dep4x2_f32_t10        dep           held-out        54.12         54.47    +0.7%       0.2%  alu
+sweep5_dep8_u32_t10          dep           fit            105.04        104.97    -0.1%       0.1%  alu
+sweep5_dep16_f32_t10         dep           fit            104.88        104.95    +0.1%       0.0%  alu
+sweep5_dep8x2_f32_t10        dep           held-out        72.09         64.94    -9.9%       0.5%  alu
+sweep5_dep32_f32_t10         dep           fit            186.18        184.85    -0.7%       0.1%  alu
+sweep5_dep8_f32_t11          dep           fit             64.13         65.02    +1.4%       0.0%  alu
+sweep5_dep8_f32_t12          dep           held-out        64.17         65.03    +1.3%       0.1%  alu
+sweep5_dep8_f32_t13          dep           fit             66.77         65.26    -2.3%       0.2%  alu
+sweep5_dep1_f32_t14          dep           fit             56.59         60.82    +7.5%       0.0%  alu
+sweep4_dep8_f32_t14          dep           held-out       119.54        104.70   -12.4%       0.5%  alu
+sweep5_dep32_f32_t14         dep           fit            365.23        360.78    -1.2%       0.4%  alu
+sweep5_dep8_f32_t15          dep           fit            177.99        172.45    -3.1%       0.1%  alu
+sweep5_dep1_f32_t16          dep           held-out       221.08        207.95    -5.9%       0.0%  alu
+sweep5_dep8_f32_t16          dep           fit            304.44        307.94    +1.1%       0.5%  alu
+sweep5_dep8_f32_t17          dep           fit            570.58        578.92    +1.5%       0.1%  alu
+sweep5_dep1_f32_t18          dep           held-out       769.92        738.78    -4.0%       0.0%  alu
+sweep4_dep8_f32_t18          dep           fit           1105.08       1120.89    +1.4%       0.7%  alu
+sweep5_dep8x2_f32_t18        dep           fit           2131.83       2126.37    -0.3%       0.3%  alu
+sweep5_dep32_f32_t18         dep           held-out      4319.93       4204.82    -2.7%       0.8%  alu
+sweep6_l1_chase_e0           l1            fit            139.94        148.79    +6.3%       1.6%  alu
+sweep6_l1_chase_e4           l1            held-out       181.13        183.76    +1.4%       1.4%  alu
+sweep6_l1_chase_e8           l1            fit            221.50        223.67    +1.0%       0.6%  alu
+sweep6_l1_chase_lanes_m01    l1            fit            140.19        146.95    +4.8%       0.8%  alu
+sweep6_l1_chase_lanes_m32    l1            held-out       153.73        170.55   +10.9%       0.5%  alu
+sweep6_l1_spread_m01         l1            fit            150.98        146.95    -2.7%       0.5%  alu
+sweep6_l1_spread_m02         l1            fit            151.21        147.71    -2.3%       0.5%  alu
+sweep6_l1_spread_m04         l1            held-out       151.19        149.23    -1.3%       0.6%  alu
+sweep6_l1_spread_m08         l1            fit            153.90        152.28    -1.1%       0.9%  alu
+sweep6_l1_spread_m16         l1            fit            161.51        158.37    -1.9%       0.5%  alu
+sweep6_l1_spread_m32         l1            held-out       169.22        170.55    +0.8%       0.7%  alu
+sweep6_l1_spread_m32_g1x64   l1            fit            169.25        170.55    +0.8%       0.4%  alu
+sweep6_l1_spread_m32_g1x128  l1            fit            169.84        170.55    +0.4%       0.5%  alu
+sweep6_l1_spread_m32_g1x256  l1            held-out       169.83        170.56    +0.4%       0.8%  alu
+sweep6_l1_spread_m32_g2x32   l1            fit            169.15        170.55    +0.8%       0.3%  alu
+sweep6_l1_spread_m01_g4x64   l1            fit            151.40        146.95    -2.9%       0.2%  alu
+sweep6_l1_spread_m32_g4x64   l1            held-out       168.28        170.56    +1.3%       0.4%  alu
+sweep6_l1_set08kb_g4x64      l1            fit            170.60        170.56    -0.0%       0.3%  alu
+sweep6_l1_set16kb_g4x64      l1            fit            168.22        170.57    +1.4%       0.2%  alu
+sweep6_l1_set32kb_g1x256     l1            held-out       168.83        170.59    +1.0%       0.4%  alu
+sweep6_l1_set32kb_g4x64      l1            fit            168.00        170.59    +1.5%       0.1%  alu
+sweep6_reread_r0032          l1            fit            204.69        204.69    +0.0%       0.1%  alu
+sweep6_reread_r0064          l1            held-out       213.70        204.58    -4.3%       0.5%  alu
+sweep6_ref_chase_l1_16kb     l1            fit            148.26        154.76    +4.4%       0.6%  alu
+sweep6_ref_matvec_reread_f32_r0256 l1            fit            201.84        204.55    +1.3%       0.9%  alu
 ```
 
 Summary of that table:
 
 ```
-in-sample  n=87  median |error|   2.5%   mean   3.8%   max  17.4%   within 25%: 87/87   bias +0.2%
-held-out   n=39  median |error|   3.8%   mean   5.1%   max  25.8%   within 25%: 38/39   bias -0.6%
-all        n=126 median |error|   2.8%   mean   4.2%   max  25.8%   within 25%: 125/126   bias -0.1%
+in-sample  n=104 median |error|   2.1%   mean   3.3%   max  15.9%   within 25%: 104/104   bias +0.1%
+held-out   n=47  median |error|   2.8%   mean   4.7%   max  25.6%   within 25%: 46/47   bias -0.4%
+all        n=151 median |error|   2.3%   mean   3.7%   max  25.6%   within 25%: 150/151   bias -0.0%
 run-to-run spread of the measurement itself (the cases measured in both the 2026-12-12 and the bridge run): median 0.5%, max 36.5%
 ```
 
-The largest in-sample error is `sweep2_matvec_reread_f32_r0256` (-17%).
+The largest in-sample error is `sweep4_tiny_rmw_auto` (-16%).
 
 Leave-one-family-out. Training set of every row: all of the runs named at the start of this block, every family but the one left out (its in-sample and held-out cases alike); the left-out family's own constants are never seen. This is not the stored fit. `worst case` is the family's case with the largest error in that fit:
 
 ```
 family left out    n  median |error|  max |error|     bias  worst case                   constants nothing else fixes (left neutral)
 ------------------------------------------------------------------------------------------------------------------------------------
-copy               3            3.6%        12.8%    +2.7%  calib_copy_f32_256mb         -
-triad              3           17.9%        26.9%   -15.0%  calib_triad_f32_4mb          -
+copy               3            3.1%        12.6%    +2.8%  calib_copy_f32_256mb         -
+triad              3           17.6%        26.5%   -14.7%  calib_triad_f32_4mb          -
 alu                3            0.7%         0.9%    -0.5%  calib_alu_f16                -
-tg_alu             5            0.9%         1.4%    -1.1%  calib_tg_alu_f32_wg1024      -
-tg_copy            5            7.8%         9.5%    -8.1%  calib_tg_copy_f32_wg32       -
-matvec_f32         8            6.1%         8.0%    +5.1%  calib_matvec_f32_3           -
-matvec_f16         8           14.4%        23.0%   +11.8%  calib_matvec_f16_2           -
-sweep_copy        17            8.1%        24.0%    +5.6%  sweep_copy_f32_n23           -
-sweep_alu         17            0.8%        10.9%    -0.1%  sweep_alu_f32_t15            -
-sweep_matvec       7            5.7%        15.5%    -6.0%  sweep_matvec_f32_r0064       -
-sweep4_dispatch   10            5.0%        18.6%    -4.8%  sweep4_tiny_rmw_auto         -
-dep               26           15.5%        86.4%   +23.9%  sweep5_dep32_f32_t10         -
+tg_alu             5            1.0%         1.5%    -1.1%  calib_tg_alu_f32_wg1024      -
+tg_copy            5            5.0%         5.7%    -4.8%  calib_tg_copy_f32_wg128      -
+matvec_f32         8            2.6%         4.4%    +1.6%  calib_matvec_f32_3           -
+matvec_f16         8           11.9%        20.1%    +9.3%  calib_matvec_f16_2           -
+sweep_copy        17            8.4%        23.4%    +6.2%  sweep_copy_f32_n23           -
+sweep_alu         17            0.9%        10.8%    -0.2%  sweep_alu_f32_t15            -
+sweep_matvec       7            6.4%        16.2%    -6.7%  sweep_matvec_f32_r0064       -
+sweep4_dispatch   10            5.1%        18.5%    -4.7%  sweep4_tiny_rmw_auto         -
+dep               26           18.3%        37.5%   +11.5%  sweep5_dep8_f32_t11          -
+l1                25            2.3%         9.5%    +0.2%  sweep6_l1_chase_e0           -
 ```
 
 In the last column, a fit that leaves a family out sets the constants only that family determines (the ones listed in `NEUTRAL` in `metalemu/timing_calib.py`) to a neutral value, because no other family fixes them. The column names those that stayed at the neutral value in that fit; `-` means none did. A constant no case responds to is not listed. The sweep2 and sweep3 families are not left out: each is the only data for the constants it measures, so predicting it from the rest would test nothing; they stay in every fit.
 
-Held-out job: sweep3_chase_2gb predicted from a fit on every other case (it never saw this one): 1381.7 us against 1472.9 us measured (-6.2%) (that fit: dram_latency 308 ns, tlb_latency 326 ns, tlb_reach 164 MB).
+Held-out job: sweep3_chase_2gb predicted from a fit on every other case (it never saw this one): 1383.3 us against 1472.9 us measured (-6.1%) (that fit: dram_latency 355 ns, tlb_latency 284 ns, tlb_reach 182 MB).
 
-Naive roofline for the f32 matvec at 1 column (unique bytes / 524 GB/s, the fitted `bw_dram_gbs` in `metalemu/timing_constants.json`): 257 us predicted against 419 us measured (-39%). The model gives 443 us (+6%): each thread walks 127 cache lines of its own row and waits for each, a delay the roofline does not have and the streaming time adds to.
+Naive roofline for the f32 matvec at 1 column (unique bytes / 523 GB/s, the fitted `bw_dram_gbs` in `metalemu/timing_constants.json`): 257 us predicted against 419 us measured (-39%). The model gives 438 us (+5%): each thread walks 127 cache lines of its own row and waits for each, a delay the roofline does not have and the streaming time adds to.
 
 <!-- fit-report:end -->

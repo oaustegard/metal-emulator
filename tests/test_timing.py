@@ -313,10 +313,11 @@ def test_bad_input_raises_instead_of_guessing(consts):
 # ----------------------------------------------------------------------------- the calib cases
 
 def test_case_set_and_holdout_rule(cases):
-    # 76 calib and sweep cases (calib_tiny was only measured cold), 8 sweep2 cases, and the 6 sweep4 dispatch jobs analytic() covers
-    assert len(cases) == 90
+    # 76 calib and sweep cases (calib_tiny was only measured cold), 8 sweep2 cases, the 6 sweep4 dispatch jobs and the
+    # 4 sweep6 chase and reread jobs that analytic() covers
+    assert len(cases) == 94
     held = [c for c in cases if c.holdout]
-    assert len(held) == 29 and len(held) / len(cases) >= 0.3
+    assert len(held) == 30 and len(held) / len(cases) >= 0.3
     fams: dict = {}
     for c in cases:
         fams.setdefault(c.family, []).append(c)
@@ -378,13 +379,13 @@ def test_new_format_results_are_read_like_the_old(cases, tmp_path):
 
 def test_in_sample_error(rows):
     s = tc.summarize(rows)["in_sample"]
-    assert s["n"] == 87
+    assert s["n"] == 104
     assert s["median_abs"] < 0.05 and s["within_25"] == s["n"]
 
 
 def test_held_out_error_is_reported_and_small(rows):
     s = tc.summarize(rows)["held_out"]
-    assert s["n"] == 39
+    assert s["n"] == 47
     # one held-out case misses 25%: sweep_copy_f32_n23, inside the cache-to-DRAM transition that the sweep_copy sizes only bracket
     assert s["median_abs"] < 0.06 and s["max_abs"] < 0.30 and s["within_25"] >= s["n"] - 1
     # the held-out cases are neighbours of fitted ones (the next size, the next width): not a test on unseen kernels
@@ -408,12 +409,16 @@ def test_the_matvec_gap_and_what_the_model_does_about_it(cases, consts):
 
 @pytest.mark.slow
 def test_leave_one_family_out_shows_which_constants_the_data_pins_down(consts):
-    # on the bridge run and the sweep2 run. The sweep3 to sweep5 runs are not in this fit, so the constants only they
-    # measure (the size-dependent latency, the loop and step times) stay at their starting values.
-    bridge, sweep2 = tc.DEFAULT_RUNS[1], tc.DEFAULT_RUNS[2]
-    cases = tc.load_cases([bridge, sweep2], counters_dir=tc.CALIB_COUNTERS)
+    # on the bridge run, the sweep2 run and the sweep4 and sweep5 loop runs; the sweep3 and sweep6 runs are not in this
+    # fit. The loop runs are needed: the L1 wait sits on the dependent path, so the chases and rereads of sweep2 do not
+    # fix the loop floor t_iter, and with sweep_alu left out only the 1- to 4-step loops of sweep4 do.
+    runs = [tc.DEFAULT_RUNS[i] for i in (1, 2, 4, 5, 6, 9, 10)]
+    assert [r.parent.name for r in runs] == ["2026-12-13-m5max-bridge", "2026-12-13-m5max-sweep2", "2026-12-15-m5max-sweep4-run1",
+                                             "2026-12-15-m5max-sweep4-run2", "2026-12-15-m5max-sweep4-run3",
+                                             "2026-12-15-m5max-sweep5-run1", "2026-12-15-m5max-sweep5-run2"]
+    cases = tc.load_cases(runs, counters_dir=tc.CALIB_COUNTERS)
     lofo = {r["family"]: r for r in tc.leave_family_out(cases, consts)}
-    assert len(lofo) == 10
+    assert len(lofo) == 12
     for fam, r in lofo.items():
         assert r["median_abs"] < 0.25, fam
 

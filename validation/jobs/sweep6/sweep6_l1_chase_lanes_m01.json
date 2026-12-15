@@ -1,0 +1,85 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep6_l1_chase_lanes_m01",
+ "description": "One SIMD-group, 4096 dependent loads per lane in a 4 KB buffer; each access touches 1 distinct line.",
+ "source": "kernels.metal",
+ "kernel": "l1_chase_lanes",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   1,
+   1,
+   1
+  ],
+  "threadgroup": [
+   32,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "inline": [
+    [
+     "u32",
+     32
+    ],
+    [
+     "u32",
+     32
+    ],
+    [
+     "u32",
+     4096
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "u32",
+     1
+    ],
+    [
+     "u32",
+     0
+    ]
+   ]
+  },
+  "1": {
+   "fill": "zeros",
+   "bytes": 4096
+  },
+  "2": {
+   "fill": "zeros",
+   "bytes": 128
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "u32",
+   "exact": true,
+   "check_indices": [
+    0,
+    1,
+    31
+   ]
+  }
+ ],
+ "meta": {
+  "sweep6": {
+   "kind": "l1_chase_lanes",
+   "lines_per_access": 1,
+   "dependent_loads": true
+  }
+ }
+}
