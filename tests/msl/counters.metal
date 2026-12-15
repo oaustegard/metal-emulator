@@ -65,3 +65,20 @@ kernel void halfs(device const half* a [[buffer(0)]], device half* o [[buffer(1)
     for (uint i = 0; i < n; i++) y = y * x + (half)0.5f;
     o[gid] = y;
 }
+
+// per-thread operation counts: work that differs between the threads of a group
+// thread i runs i fused multiply-adds before the barrier and i after it, so the threads are switched out in between
+kernel void ramp_barrier(device float* o [[buffer(0)]], uint tid [[thread_index_in_threadgroup]]) {
+    float y = 1.0f;
+    for (uint i = 0; i < tid; i++) y = fma(y, 1.0001f, 0.5f);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = 0; i < tid; i++) y = fma(y, 1.0001f, 0.25f);
+    o[tid] = y;
+}
+// a SIMD-group collective, then n fused multiply-adds: the sum's own arithmetic is the collective's, not the thread's
+kernel void sum_then_fmas(device const float* a [[buffer(0)]], device float* o [[buffer(1)]], constant uint& n [[buffer(2)]],
+                          uint gid [[thread_position_in_grid]]) {
+    float x = simd_sum(a[gid]), y = 1.0f;
+    for (uint i = 0; i < n; i++) y = fma(x, y, 0.5f);
+    o[gid] = y;
+}

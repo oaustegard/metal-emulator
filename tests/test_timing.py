@@ -463,6 +463,56 @@ def test_predict_takes_ops_from_the_counters(consts):
     assert T.ops_from_counters(k["ops"], 2) == {"fp32": 5000, "fp16": 0, "conv": 0, "int": 100, "transcendental": 0, "loads": 1, "ilp": 2}
 
 
+def test_the_serial_term_follows_the_busiest_thread_not_the_mean(consts):
+    # 64 threads dispatched, 32 of them do 4096 steps and 32 return at once: the mean is 2048 steps, the busiest thread 4096
+    k = counters(64, 1)
+    totals = {"fp32": 32 * 4096, "int": 0, "loads": 32 * 10, "ilp": 1}
+    mean = T.predict(k, totals, consts)
+    busiest = T.predict(k, {**totals, "per_thread_max": {"fp32": 4096, "fp16": 0, "int": 0, "transcendental": 0, "loads": 20}}, consts)
+    lat, l1 = consts["latency_ns"] * 1e-3, consts["l1_ns"] * 1e-3
+    assert mean.breakdown["alu"] == pytest.approx(2048 * lat + 5 * l1)      # loads / threads = 5 per thread
+    assert busiest.breakdown["alu"] == pytest.approx(4096 * lat + 20 * l1)  # the busiest thread's own loads
+    assert any("busiest thread" in a for a in busiest.assumptions) and not any("busiest thread" in a for a in mean.assumptions)
+    # the totals still set the throughput term: a full grid is limited by it, whatever the busiest thread did
+    full = {"fp32": 10**9, "ilp": 1, "per_thread_max": {"fp32": 10, "fp16": 0, "int": 0, "transcendental": 0, "loads": 0}}
+    assert T.predict(counters(10**5, 10**3), full, consts).breakdown["alu"] > 100 * 10 * lat
+
+
+def test_per_thread_max_equal_to_the_mean_changes_nothing(consts):
+    k = counters(1024, 4)
+    totals = {"fp32": 1024 * 300, "int": 1024 * 700, "transcendental": 1024 * 5, "loads": 1024 * 3, "ilp": 2, "lilp": 2}
+    one = {"fp32": 300, "fp16": 0, "int": 700, "transcendental": 5, "loads": 3}
+    a, b = T.predict(k, totals, consts), T.predict(k, {**totals, "per_thread_max": one}, consts)
+    assert a.breakdown["alu"] == pytest.approx(b.breakdown["alu"]) and a.total_us == pytest.approx(b.total_us)
+
+
+def test_a_bad_per_thread_max_is_refused(consts):
+    with pytest.raises(ValueError):
+        T.predict(counters(64, 1), {"fp32": 100, "per_thread_max": {"fp32": -1}}, consts)
+    with pytest.raises(ValueError):
+        T.predict(counters(64, 1), {"fp32": 100, "per_thread_max": [1, 2]}, consts)
+
+
+def test_ops_from_counters_carries_the_busiest_thread(consts):
+    o = {"fp32": 100, "fp16": 0, "fma": 100, "conv": 0, "int": 10, "transcendental": 0, "loads": 4, "stores": 1,
+         "per_thread": {"fp32": 50.0}, "per_thread_max": {"fp32": 100, "fp16": 0, "fma": 100, "conv": 0, "int": 10,
+                                                          "transcendental": 0, "loads": 4, "stores": 1}}
+    out = T.ops_from_counters(o, 2)
+    assert out["per_thread_max"] == {"fp32": 100, "fp16": 0, "conv": 0, "int": 10, "transcendental": 0, "loads": 4}
+    assert T.ops_from_counters({k: v for k, v in o.items() if k != "per_thread_max"}, 2).get("per_thread_max") is None
+
+
+def test_a_grid_with_idle_threads_is_predicted_like_one_without(consts):
+    # sweep_alu_f32_t05 dispatches 64 threads of which p.n = 32 loop; t06 has all 64 loop. The Mac measured 54.52 and 54.64 us.
+    jobs = REPO / "validation" / "jobs" / "sweep"
+    t05, rep05, info05 = T.predict_job(jobs / "sweep_alu_f32_t05.json", consts)
+    t06, rep06, info06 = T.predict_job(jobs / "sweep_alu_f32_t06.json", consts)
+    assert rep05.counters["threads"] == rep06.counters["threads"] == 64
+    assert info05["ops"]["per_thread_max"]["fma"] == info06["ops"]["per_thread_max"]["fma"] == 4096
+    assert abs(t05.total_us / t06.total_us - 1) < 0.02, (t05.total_us, t06.total_us)
+    assert any("busiest thread" in a for a in t05.assumptions)
+
+
 def test_measured_lines_set_the_waits(consts):
     cs = {c.name: c for c in tc.load_cases(counters_dir=tc.CALIB_COUNTERS)}
     c = cs["calib_matvec_f32_3"]

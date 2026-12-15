@@ -26,8 +26,10 @@ Inputs
             a conversion costs several times a half FMA, see the fit report). `ilp` is the number
             of independent dependency chains a thread runs (default 1; the emulator cannot measure it). `loads` is the
             number of load instructions (summed over all threads; the emulator counts it) and `lilp` how many of a thread's
-            loads are in flight together (default `ilp`; also hand-set). Without op counts the ALU
-            term is None and the prediction is a lower bound.
+            loads are in flight together (default `ilp`; also hand-set). `per_thread_max` (optional) is the same counts
+            for the busiest thread of the dispatch, the one with the most fp32 + fp16 + int + transcendental ops; the
+            emulator measures it, and the serial term uses it in place of the totals over the dispatched threads.
+            Without op counts the ALU term is None and the prediction is a lower bound.
 
 Model (all times in microseconds)
   total = dispatch + chain + max(launch, body)
@@ -37,9 +39,11 @@ Model (all times in microseconds)
   alu   = max(throughput, serial)
           throughput = ops_eq / min(peak, ilp * chain_rate)           (ops_eq weighs op kinds; a GPU full of threads)
           serial     = steps * latency + load_waits * l1 + sum over buffers of line_waits_b * miss_latency(span_b)   (what one thread cannot skip)
-          steps      = dependent instruction steps per thread = (fp32 + fp16 + int + c_trans * transcendental) / threads / ilp
+          steps      = dependent instruction steps of the busiest thread = (fp32 + fp16 + int + c_trans * transcendental) / ilp,
+                       the counts being per_thread_max; without it (hand counts), the totals over the dispatched threads / threads
                        (an independent chain overlaps the others; a half<->float conversion is no step: it rides on its load or arithmetic op)
-          load_waits = times a thread stalls for a load that hits the L1 = loads / threads / lilp (loads in flight together)
+          load_waits = times a thread stalls for a load that hits the L1 = loads / lilp (loads in flight together), the loads
+                       being the busiest thread's (per_thread_max), or the total / threads without it
           line_waits = cache lines one thread fetches one after another: for each buffer, lines_read / threads - 1 (not below 0)
           span_b     = address span of the lines read from the buffer (counters span_lines_read * 128; lines_read * 128 when absent)
           miss_latency(S) = mem_latency + (slc_latency - mem_latency) * past(S, l2_cap) + (dram_latency - slc_latency) * past(S, slc_cap)
@@ -69,6 +73,7 @@ MISS_CONSTS = ("mem_latency_us", "slc_latency_us", "dram_latency_us", "tlb_laten
 TERMS = ("dram", "alu", "tg_memory", "barriers", "collectives", "atomics")
 OP_KEYS = ("fp32", "fp16", "conv", "int", "transcendental")
 EXTRA_OP_KEYS = ("ilp", "lilp", "loads")     # not summed into the arithmetic: parallelism of the thread, and its load count
+THREAD_KEY = "per_thread_max"                # ops key: the counts of the busiest thread (the serial term's input)
 
 
 class Constants:
@@ -174,9 +179,12 @@ def _num(d: dict, key: str, where: str = "counters"):
 
 def ops_from_counters(o: dict, ilp: float | None = None, lilp: float | None = None) -> dict:
     """The model's op dict from `counters.ops` of an ops=True run: the totals of fp32, fp16, conv, int, transcendental
-    and loads (fma, stores and per_thread are not model inputs). `ilp` and `lilp` are not measurable
+    and loads, and `per_thread_max` (the busiest thread's counts) when the run measured it (fma, stores and the
+    per_thread averages are not model inputs). `ilp` and `lilp` are not measurable
     here: pass them if known, else they are left out and the model assumes 1 (and lilp = ilp)."""
     out = {k: o[k] for k in OP_KEYS + ("loads",) if o.get(k) is not None}
+    if isinstance(o.get(THREAD_KEY), dict):
+        out[THREAD_KEY] = {k: o[THREAD_KEY][k] for k in OP_KEYS + ("loads",) if o[THREAD_KEY].get(k) is not None}
     if ilp is not None:
         out["ilp"] = ilp
     if lilp is not None:
@@ -247,8 +255,11 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
         assumptions.append("alu: no op counts given (ops=None)")
     else:
         for key in ops:
-            if key not in OP_KEYS and key not in EXTRA_OP_KEYS:
-                raise ValueError(f"unknown op-count key {key!r} (known: {OP_KEYS + EXTRA_OP_KEYS})")
+            if key not in OP_KEYS and key not in EXTRA_OP_KEYS and key != THREAD_KEY:
+                raise ValueError(f"unknown op-count key {key!r} (known: {OP_KEYS + EXTRA_OP_KEYS + (THREAD_KEY,)})")
+        tmax = ops.get(THREAD_KEY)           # the busiest thread's counts, when the emulator measured them
+        if tmax is not None and not isinstance(tmax, dict):
+            raise ValueError(f"ops.{THREAD_KEY} must be a dict of counts")
         vals = {key: _num(ops, key, "ops") for key in OP_KEYS}
         if all(v is None for v in vals.values()):
             assumptions.append("alu: op counts contain none of fp32, fp16, int, transcendental")
@@ -272,16 +283,25 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
                 # serial floor: the dependent steps one thread executes, one latency each; a grid too small to fill the GPU
                 # takes this long however little work it has. Independent chains (ilp) overlap their steps, and the loads
                 # of one iteration are independent too, so a thread waits once per ilp loads.
-                steps = ((vals["fp32"] or 0) + (vals["fp16"] or 0) + (vals["int"] or 0)
-                         + c["c_trans"] * (vals["transcendental"] or 0)) / max(threads, 1) / ilp
+                # The thread that takes longest decides, not the mean over the dispatched ones: threads that return at once
+                # (a grid rounded up past the data) would lower the mean and with it the prediction.
+                if tmax is not None:
+                    tv = {key: _num(tmax, key, f"ops.{THREAD_KEY}") for key in OP_KEYS}
+                    steps = ((tv["fp32"] or 0) + (tv["fp16"] or 0) + (tv["int"] or 0)
+                             + c["c_trans"] * (tv["transcendental"] or 0)) / ilp
+                    assumptions.append("alu: serial term from the busiest thread (ops.per_thread_max)")
+                else:
+                    steps = ((vals["fp32"] or 0) + (vals["fp16"] or 0) + (vals["int"] or 0)
+                             + c["c_trans"] * (vals["transcendental"] or 0)) / max(threads, 1) / ilp
                 # each thread also waits for every cache line it has to fetch: the unique lines of the dispatch over its threads
                 # a load that hits the L1 still takes its load-to-use time, and a thread waits for it once per `lilp` loads
                 loads = _num(ops, "loads", "ops")
+                thread_loads = _num(tmax, "loads", f"ops.{THREAD_KEY}") if tmax is not None else None
                 lilp = ops.get("lilp", ilp)
-                if loads is None:
+                if loads is None and thread_loads is None:
                     assumptions.append("alu: no load count in ops; the wait for L1 loads is omitted")
                     lower_alu = True
-                load_waits = (loads or 0.0) / max(threads, 1) / lilp
+                load_waits = (thread_loads if thread_loads is not None else (loads or 0.0) / max(threads, 1)) / lilp
                 serial = ((steps * c["latency_ns"] * 1e-3 + load_waits * c["l1_ns"] * 1e-3 + line_wait_us)
                           if prior_ok("alu", "latency_ns", "l1_ns", *(MISS_CONSTS if line_wait_us else ())) else 0.0)
                 bd["alu"] = max(tp, serial)

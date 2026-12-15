@@ -273,6 +273,15 @@ static int dispatch_kernel(const rt::KernelDesc& k, const msl_dispatch_desc* des
         if (total > 0xFFFFFFFFull) return 2;
     }
     d.total_tgs = (uint32_t)total;
+    if (desc->ops_thread) {  // an ops=True module (rt.h): its accumulator is a plain global, so one worker
+        if (!desc->ops_thread_max || desc->ops_classes == 0 || desc->ops_classes > sched::kMaxOpsClasses) return 2;
+        d.ops_thr = desc->ops_thread;
+        d.ops_thr_max = desc->ops_thread_max;
+        d.ops_n = desc->ops_classes;
+        d.ops_score_mask = desc->ops_score_mask;
+        memset(d.ops_thr, 0, d.ops_n * sizeof(uint64_t));
+        memset(d.ops_thr_max, 0, d.ops_n * sizeof(uint64_t));
+    }
 
     // ---- every argument the kernel declares must be bound ----
     for (uint32_t i = 0; i < k.nargs; i++) {
@@ -307,7 +316,7 @@ static int dispatch_kernel(const rt::KernelDesc& k, const msl_dispatch_desc* des
 
     // ---- workers ----
     unsigned nw = desc->workers ? desc->workers : sched::default_workers();
-    if ((desc->flags & MSL_DETERMINISTIC) || getenv("METALEMU_DETERMINISTIC")) nw = 1;
+    if ((desc->flags & MSL_DETERMINISTIC) || getenv("METALEMU_DETERMINISTIC") || d.ops_thr) nw = 1;
     if (nw > d.total_tgs) nw = d.total_tgs;
     if (nw < 1) nw = 1;
     uint32_t chunk = d.total_tgs / (nw * 16);

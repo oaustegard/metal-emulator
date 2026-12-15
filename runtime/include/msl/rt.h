@@ -154,6 +154,15 @@ typedef struct msl_dispatch_desc {
     const uint32_t* tg_param_sizes;  // [[threadgroup(i)]] lengths in bytes
     uint32_t workers;          // 0 = CPU count
     uint32_t flags;            // MSL_CHECK_* bits
+    // Per-thread operation counts of a module built with ops=True (metalemu/opcount.py); all zero otherwise.
+    // ops_thread is the module's accumulator, ops_classes counters long, which the module's own code adds to; the
+    // runtime saves and restores it as threads switch, starts each thread at zero and, when a thread ends, copies it
+    // to ops_thread_max if the sum of the classes in ops_score_mask is greater than that of every thread before.
+    // A dispatch with ops_thread set runs on one worker.
+    uint64_t* ops_thread;
+    uint64_t* ops_thread_max;
+    uint32_t ops_classes;      // at most 16
+    uint32_t ops_score_mask;   // bit i: class i counts toward the busiest thread
 } msl_dispatch_desc;
 
 enum {

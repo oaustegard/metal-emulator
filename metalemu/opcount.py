@@ -7,6 +7,13 @@ module keeps its counters in ``@__msl_ops_cnt`` (an exported ``[N x i64]``), so 
 dynamic total is ``sum(cnt[i] * table[i])``. The counters are plain (not atomic, not thread-local), so
 an instrumented module must be dispatched with one worker thread; ``host.Library`` does that.
 
+Next to each counter increment the pass adds the block's per-class counts to ``@__msl_ops_thr``
+(``[len(CLASSES) x i64]``, the running thread's counts so far). The runtime (``msl_dispatch_desc.ops_thread``)
+saves and restores that accumulator as threads switch, starts every thread at zero, and when a thread ends
+copies its counts to ``@__msl_ops_thr_max`` if it did more fp32 + fp16 + int + transcendental work than any
+thread before it. After a dispatch ``@__msl_ops_thr_max`` is what the busiest thread executed. The body of a
+SIMD-group or threadgroup collective is not attributed to any thread.
+
 What is counted (IR level, before instruction selection; docs/DESIGN.md "Operation counts"):
 
   fp32            fadd fsub fmul fdiv frem fneg fcmp on float or double; fabs, copysign, floor, ceil,
@@ -40,6 +47,9 @@ from typing import Optional
 CLASSES = ("fp32", "fp16", "fma", "conv", "int", "transcendental", "loads", "stores")
 COUNTER_SYMBOL = "__msl_ops_cnt"
 SIZE_SYMBOL = "__msl_ops_n"
+THREAD_SYMBOL = "__msl_ops_thr"            # the running thread's counts so far, one i64 per class
+THREAD_MAX_SYMBOL = "__msl_ops_thr_max"    # the busiest thread's counts, written by the runtime
+SCORE_CLASSES = ("fp32", "fp16", "int", "transcendental")   # their sum picks the busiest thread
 
 _FLAG_WORDS = {"nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc", "fast", "nuw", "nsw", "exact", "disjoint",
                "samesign", "nneg"}
@@ -420,6 +430,14 @@ def _instrument_function(body: list, fname: str, table: list, stats: dict) -> li
             res.append(f"  %__oc.v{k} = load i64, ptr %__oc.p{k}, align 8")
             res.append(f"  %__oc.n{k} = add i64 %__oc.v{k}, 1")
             res.append(f"  store i64 %__oc.n{k}, ptr %__oc.p{k}, align 8")
+            for j, cls in enumerate(CLASSES):
+                c = table[k][cls]
+                if not c:
+                    continue
+                res.append(f"  %__oc.q{k}_{j} = getelementptr inbounds [{len(CLASSES)} x i64], ptr @{THREAD_SYMBOL}, i64 0, i64 {j}")
+                res.append(f"  %__oc.w{k}_{j} = load i64, ptr %__oc.q{k}_{j}, align 8")
+                res.append(f"  %__oc.a{k}_{j} = add i64 %__oc.w{k}_{j}, {c}")
+                res.append(f"  store i64 %__oc.a{k}_{j}, ptr %__oc.q{k}_{j}, align 8")
         res.append(ln)
     return res
 
@@ -450,8 +468,20 @@ def instrument(ll: str) -> Instrumented:
     n = max(len(table), 1)
     text = "\n".join(out).replace("__NBLK__", str(n))
     text += (f"\n@{COUNTER_SYMBOL} = dso_local global [{n} x i64] zeroinitializer, align 64\n"
-             f"@{SIZE_SYMBOL} = dso_local constant i32 {len(table)}, align 4\n")
+             f"@{SIZE_SYMBOL} = dso_local constant i32 {len(table)}, align 4\n"
+             f"@{THREAD_SYMBOL} = dso_local global [{len(CLASSES)} x i64] zeroinitializer, align 64\n"
+             f"@{THREAD_MAX_SYMBOL} = dso_local global [{len(CLASSES)} x i64] zeroinitializer, align 64\n")
     return Instrumented(text, table, nfun, stats["blocks"], stats["counted"])
+
+
+def score_mask() -> int:
+    """Bit i set when CLASSES[i] counts toward the busiest thread (``msl_dispatch_desc.ops_score_mask``)."""
+    return sum(1 << i for i, c in enumerate(CLASSES) if c in SCORE_CLASSES)
+
+
+def thread_counts(counters) -> dict:
+    """The per-class counts of ``@__msl_ops_thr_max``, a sequence of ints in CLASSES order."""
+    return {c: int(v) for c, v in zip(CLASSES, counters)}
 
 
 def totals(table: list, counters) -> dict:

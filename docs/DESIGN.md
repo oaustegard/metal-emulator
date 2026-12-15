@@ -311,7 +311,9 @@ symbolised to source lines) of the two accesses of a race, the first and the sec
               "buffers": {"0": {"read": 4096, "write": 0, "lines_read": 32, "lines_written": 0,
                                 "span_lines_read": 32, "simd_accesses": 32, "simd_lines": 32}},
               "ops": {"fp32": 1024, "fp16": 0, "fma": 0, "conv": 0, "int": 3072, "transcendental": 0,
-                      "loads": 2048, "stores": 1024, "per_thread": {"fp32": 1.0, "int": 3.0}}}}
+                      "loads": 2048, "stores": 1024, "per_thread": {"fp32": 1.0, "int": 3.0},
+                      "per_thread_max": {"fp32": 1, "fp16": 0, "fma": 0, "conv": 0, "int": 3,
+                                         "transcendental": 0, "loads": 2, "stores": 1}}}}
 ```
 
 ### Coalescing counters
@@ -351,7 +353,13 @@ the source's operations, not this x86 compiler's packaging), `metalemu/opcount.p
 puts one counter increment at the top of every basic block that does arithmetic,
 and the result is compiled to the module. `counters.ops` holds the dynamic
 totals; `ops.per_thread` divides them by `counters.threads` (threads that exit at
-once count in the divisor). The counters are plain globals, so a dispatch of an
+once count in the divisor). `ops.per_thread_max` has the same keys for the busiest
+thread, the one that executed the most `fp32 + fp16 + int + transcendental` (the
+first of equal ones). Each block also adds its counts to a per-thread accumulator
+that the scheduler saves and restores as threads switch; the arithmetic inside a
+SIMD-group or group collective belongs to no thread, so it is in the totals only.
+Reports stored before this key existed (`validation/data/calib-counters`) lack it.
+The counters are plain globals, so a dispatch of an
 ops module always uses one worker thread. The definition is **IR level, before
 instruction selection**; a vector operation counts once per lane:
 
@@ -428,12 +436,16 @@ serial  = steps * latency + load_waits * l1 + sum over buffers of line_waits * m
   weighs each kind in units of one fp32 op: `c_fp16` multiplies the half-precision ops, `c_trans` the
   transcendental ops (`sin`, `exp`, ...), `c_conv` the half/float conversions, `c_int` the integer ops.
 - `serial`: what one thread cannot skip however empty the GPU is.
-  - `steps = (fp32 + fp16 + int + c_trans * transcendental) / threads / ilp` is the thread's dependent instruction
-    steps, `latency` the time of one. For a loop, `ilp` is the instructions per iteration over the iteration's
-    critical path, loop counter and compare included. A half/float conversion is not a step: it rides on its load or
-    arithmetic op.
-  - `load_waits = loads / threads / lilp` is how often the thread stalls for a load that hits the L1, `l1` the
-    load-to-use time of one stall. `loads` is counted by the emulator.
+  - `steps = (fp32 + fp16 + int + c_trans * transcendental) / ilp` is the dependent instruction steps of the busiest
+    thread, `latency` the time of one. The counts are `ops.per_thread_max`, so threads that return at once do not
+    lower the figure: `sweep_alu_f32_t05` dispatches 64 threads of which 32 loop, and its `steps` equal those of
+    `sweep_alu_f32_t06`, where all 64 loop. When a report has no `per_thread_max` (hand counts, or a module built
+    before it existed) the counts are the totals divided by `threads`, the mean over the dispatched threads. For a
+    loop, `ilp` is the instructions per iteration over the iteration's critical path, loop counter and compare
+    included. A half/float conversion is not a step: it rides on its load or arithmetic op.
+  - `load_waits = loads / lilp` is how often the thread stalls for a load that hits the L1, `l1` the load-to-use time
+    of one stall. `loads` is counted by the emulator for the busiest thread (the total divided by `threads` without
+    `per_thread_max`).
   - `line_waits` is, per buffer, the lines each thread fetches beyond its first (`lines_read / threads - 1`, at least
     0); each costs `miss_latency(span)`. `span` is `span_lines_read * 128` bytes (`lines_read * 128` when the counter
     is absent): the address range of what is read, which is the working set a scattered walk keeps cycling through.

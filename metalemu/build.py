@@ -315,6 +315,11 @@ def _detir_id() -> str:
     return hashlib.sha256((Path(__file__).parent / "detir.py").read_bytes()).hexdigest()[:16]
 
 
+def _opcount_id() -> str:
+    """Identity of the operation-count pass, so editing it rebuilds the ops modules."""
+    return hashlib.sha256((Path(__file__).parent / "opcount.py").read_bytes()).hexdigest()[:16]
+
+
 def _compile_ir(clang: str, flags: Sequence[str], cpp: Path, obj: Path, tmp: Path, *, ops: bool, det: bool):
     """C++ -> optimised IR -> instrumented IR -> object. Returns the CompletedProcess of the failing
     step, or of the last one. ``ops``: the operation-count pass, which writes ``ops.json`` (static counts
@@ -366,7 +371,7 @@ def compile(source, flavour: str = "checked", defines: Optional[Mapping] = None,
     lib = _runtime_lib(runtime_lib)
 
     h = hashlib.sha256()
-    for part in (rw.cpp, "\0".join(flags) + ("\0ops2 " + " ".join(OPS_IR_FLAGS) if ops else "") +
+    for part in (rw.cpp, "\0".join(flags) + ("\0ops2 " + " ".join(OPS_IR_FLAGS) + " " + _opcount_id() if ops else "") +
                                   ("\0detir " + _detir_id() + os.environ.get("METALEMU_DET_REOPT", "") if flavour == "checked" else ""), _compiler_id(clang), lib or "unlinked",
                  _tree_hash(runtime_include_dir()), *(_tree_hash(d) for d in include_dirs)):
         h.update(part.encode("utf-8"))

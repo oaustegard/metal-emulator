@@ -85,6 +85,10 @@ class _Desc(ctypes.Structure):  # msl_dispatch_desc
         ("tg_param_sizes", ctypes.POINTER(ctypes.c_uint32)),
         ("workers", ctypes.c_uint32),
         ("flags", ctypes.c_uint32),
+        ("ops_thread", ctypes.c_void_p),        # an ops=True module's per-thread accumulator and the busiest thread's counts
+        ("ops_thread_max", ctypes.c_void_p),
+        ("ops_classes", ctypes.c_uint32),
+        ("ops_score_mask", ctypes.c_uint32),
     ]
 
 
@@ -510,13 +514,16 @@ _loaded: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
 
 def _attach_ops(report, ops) -> None:
-    """counters.ops: dynamic operation totals (and per-thread averages under "per_thread")
-    of the instrumented module; see metalemu/opcount.py and DESIGN.md "Operation counts"."""
+    """counters.ops: dynamic operation totals of the instrumented module, their averages over the dispatched
+    threads under "per_thread", and the counts of the busiest thread under "per_thread_max" (absent when the
+    module has no per-thread accumulator); see metalemu/opcount.py and DESIGN.md "Operation counts"."""
     from . import opcount
     tot = opcount.totals(ops[0], list(ops[1]))
     threads = report.counters.get("threads")
     out: Dict[str, Any] = dict(tot)
     out["per_thread"] = {k: v / threads for k, v in tot.items()} if threads else None
+    if ops[2] is not None:
+        out["per_thread_max"] = opcount.thread_counts(list(ops[2][1]))
     report.counters["ops"] = out
 
 
@@ -528,12 +535,19 @@ class Library:
         self.path = str(Path(module_path).resolve())
         self.default_checks = default_checks
         self._cdll = ctypes.CDLL(self.path)
-        self._ops = None   # (table, counter array) of a module built with ops=True
+        self._ops = None   # (table, counter array, per-thread arrays or None) of a module built with ops=True
         ops_json = Path(self.path).with_name("ops.json")
         if ops_json.exists():
             doc = json.loads(ops_json.read_text())
             n = max(len(doc["table"]), 1)
-            self._ops = (doc["table"], (ctypes.c_uint64 * n).in_dll(self._cdll, "__msl_ops_cnt"))
+            thr = None     # (accumulator, busiest thread's counts); a module built before they existed has neither
+            try:
+                k = len(doc["classes"])
+                thr = ((ctypes.c_uint64 * k).in_dll(self._cdll, "__msl_ops_thr"),
+                       (ctypes.c_uint64 * k).in_dll(self._cdll, "__msl_ops_thr_max"))
+            except ValueError:
+                pass
+            self._ops = (doc["table"], (ctypes.c_uint64 * n).in_dll(self._cdll, "__msl_ops_cnt"), thr)
         # The runtime keys its registry by (module, kernel), so builds of one source coexist.
         self.kernels: Dict[str, Dict[str, Any]] = _kernel_table(self.path)
         self._rt = rt
@@ -637,6 +651,13 @@ class Library:
             if self._ops is not None:   # the counters are plain globals: one worker
                 desc.workers = 1
                 ctypes.memset(self._ops[1], 0, ctypes.sizeof(self._ops[1]))
+                if self._ops[2] is not None:    # the runtime keeps each thread's counts in the accumulator
+                    from . import opcount
+                    acc, best = self._ops[2]
+                    desc.ops_thread = ctypes.addressof(acc)
+                    desc.ops_thread_max = ctypes.addressof(best)
+                    desc.ops_classes = len(acc)
+                    desc.ops_score_mask = opcount.score_mask()
 
             rc = self._rt.msl_dispatch_in(self.path.encode(), name.encode(), ctypes.byref(desc))
             if rc != 0:

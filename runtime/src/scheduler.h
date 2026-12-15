@@ -36,6 +36,7 @@ constexpr size_t kTgGapSpace = 64 * 1024;
 constexpr size_t kTgArena = kTgLimit + kTgGapSpace;
 constexpr size_t kRedzone = 4096;
 constexpr uint32_t kMaxTgParams = 31;  // [[threadgroup(i)]] indices
+constexpr uint32_t kMaxOpsClasses = 16;  // length of the per-thread operation accumulator
 
 // ---- small helpers shared by the runtime sources ----------------------------
 std::string json_str(const char* s);
@@ -74,6 +75,11 @@ struct DispatchState {
     uint32_t total_tgs = 0;
     uint32_t chunk = 1;
     uint64_t spin_limit = 10000000;  // consecutive atomic-only yields before `deadlock`
+    // per-thread operation counts of an ops=True module (rt.h: msl_dispatch_desc); null for any other module
+    uint64_t* ops_thr = nullptr;
+    uint64_t* ops_thr_max = nullptr;
+    uint32_t ops_n = 0;
+    uint32_t ops_score_mask = 0;
     std::atomic<uint32_t> next_tg{0};
     std::atomic<uint32_t> tgs_done{0};
     std::atomic<bool> aborted{false};
@@ -156,6 +162,14 @@ struct Worker {
     void* const* bufs = nullptr;
     Counters ctr;
     sigjmp_buf jb;
+    // per-thread operation counts (ops=True modules): the module's accumulator, where each thread's counts live while
+    // it runs, and the counts of the threads that are switched out. All of it idle (ops_acc null) for other modules.
+    uint64_t* ops_acc = nullptr;
+    uint32_t ops_n = 0;
+    uint32_t ops_mask = 0;
+    bool ops_have_best = false;
+    uint64_t ops_best = 0;
+    std::vector<uint64_t> ops_saved;  // [thread index in the threadgroup * ops_n]
 
     // ---- per threadgroup (built-ins first: builtin_ptr returns their addresses)
     uint32_t tg_pos[4] = {0, 0, 0, 0};
@@ -207,6 +221,9 @@ struct Worker {
     void run_thread(Thread* t);
     void finish(Thread* t);
     void switch_out(Thread* t);
+    void ops_save(const Thread* t);      // accumulator -> t's slot, as t is switched out
+    void ops_load(const Thread* t);      // t's slot -> accumulator, as t is switched in
+    void ops_capture();                  // the thread that just ended: keep it if it is the busiest so far
     fiber::Fiber* acquire_fiber();
     void check_sg(uint32_t sgi);
     void resolve_sg(uint32_t sgi);

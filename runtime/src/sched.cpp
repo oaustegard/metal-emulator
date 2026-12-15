@@ -179,11 +179,13 @@ Thread* Worker::start_thread() {
     }
     t->cursor = 0;
     t->atomic_count = 0;
+    if (ops_acc) memset(&ops_saved[(size_t)tid * ops_n], 0, ops_n * sizeof(uint64_t));  // a thread starts with no ops done
     ++epoch;
     return t;
 }
 
 void Worker::finish(Thread* t) {
+    if (ops_acc) ops_capture();
     t->st = ST_DONE;
     ++done;
     ++epoch;
@@ -192,13 +194,47 @@ void Worker::finish(Thread* t) {
     if (sg.blocked_simd) check_sg(t->sgi);
 }
 
-void Worker::switch_out(Thread* t) { msl_fiber_switch(&t->fiber->sp, sched_sp); }
+void Worker::switch_out(Thread* t) {
+    if (ops_acc) ops_save(t);
+    msl_fiber_switch(&t->fiber->sp, sched_sp);
+}
+
+// ---- per-thread operation counts. The module adds each basic block's counts to ops_acc as the block runs; a thread
+// that is switched out takes its counts with it, so the accumulator always holds the running thread's.
+void Worker::ops_save(const Thread* t) { memcpy(&ops_saved[(size_t)t->tid * ops_n], ops_acc, ops_n * sizeof(uint64_t)); }
+void Worker::ops_load(const Thread* t) { memcpy(ops_acc, &ops_saved[(size_t)t->tid * ops_n], ops_n * sizeof(uint64_t)); }
+
+void Worker::ops_capture() {
+    uint64_t score = 0;
+    for (uint32_t i = 0; i < ops_n; i++)
+        if (ops_mask >> i & 1) score += ops_acc[i];
+    if (ops_have_best && score <= ops_best) return;  // the first thread to end is the best so far; a tie keeps the earlier
+    ops_have_best = true;
+    ops_best = score;
+    memcpy(d->ops_thr_max, ops_acc, ops_n * sizeof(uint64_t));
+}
+
+namespace {
+// The body of a collective is module code, so its operations land in the accumulator of whichever thread runs it.
+// They belong to no thread (the model's `collectives` term costs them): the accumulator is put back afterwards.
+struct OpsHold {
+    Worker* w;
+    uint64_t keep[kMaxOpsClasses];
+    explicit OpsHold(Worker* w_) : w(w_) {
+        if (w->ops_acc) memcpy(keep, w->ops_acc, w->ops_n * sizeof(uint64_t));
+    }
+    ~OpsHold() {
+        if (w->ops_acc) memcpy(w->ops_acc, keep, w->ops_n * sizeof(uint64_t));
+    }
+};
+}  // namespace
 
 void Worker::run_thread(Thread* t) {
     cur = t;
     if (!t->fiber) t->fiber = acquire_fiber();
     t->st = ST_RUN;
     det::set_current_thread(t->tid, t->sgi, t->lane);
+    if (ops_acc) ops_load(t);
     in_kernel = true;
     msl_fiber_switch(&sched_sp, t->fiber->sp);
     in_kernel = false;
@@ -225,6 +261,7 @@ static void fiber_entry() {
             t->fiber = nullptr;
             w->cur = n;
             det::set_current_thread(n->tid, n->sgi, n->lane);
+            if (w->ops_acc) w->ops_load(n);
             t = n;
         }
         msl_fiber_switch(&t->fiber->sp, w->sched_sp);
@@ -283,6 +320,7 @@ static bool resolve_sg_impl(Worker* w, uint32_t sgi, Thread* self) {
                 out[l] = base[l].out;
             }
         }
+        OpsHold hold(w);
         rep->fn(rep->ctx, in, out, mask, sg.width);
         ++w->ctr.simd_collectives;
     } else {
@@ -422,7 +460,10 @@ void Worker::run_group(Thread* rep, uint32_t lo, uint32_t hi, bool forced) {
                  arrived, cnt, arrived, cnt);
         det::report("collective_divergence", det::Severity::error, rep->site, b);
     }
-    rep->fn(rep->ctx, gin.data(), gout.data(), gmask[0], cnt);
+    {
+        OpsHold hold(this);
+        rep->fn(rep->ctx, gin.data(), gout.data(), gmask[0], cnt);
+    }
     ++ctr.group_collectives;
     for (uint32_t j = lo; j < hi; j++) {
         Thread& t = threads[j];
@@ -762,6 +803,12 @@ void Worker::work(DispatchState& dd) {
     bufs = dd.buffers;
     ctr = Counters();
     fault_set = false;
+    ops_acc = dd.ops_thr;
+    ops_n = dd.ops_n;
+    ops_mask = dd.ops_score_mask;
+    ops_have_best = false;
+    ops_best = 0;
+    if (ops_acc) ops_saved.assign((size_t)kMaxTgThreads * ops_n, 0);
     if (!thread_prepared) {
         det::prepare_thread();
         thread_prepared = true;
@@ -989,6 +1036,7 @@ void simd_collective(const Site& site, const void* in, void* out, CollectiveFn f
         void* outs[kSimdWidth];
         ins[t->lane] = in;
         outs[t->lane] = out;
+        sched::OpsHold hold(w);
         fn(ctx, ins, outs, 1ull << t->lane, sg.width);
         ++w->ctr.simd_collectives;
         return;

@@ -216,6 +216,66 @@ def test_per_thread_average_divides_by_the_dispatched_threads(calib_ops):
     assert o["fma"] == 64 * 128 and o["per_thread"]["fma"] == pytest.approx(64 * 128 / 100)
 
 
+CLASSES = opcount.CLASSES
+
+
+def alu_f32_run(library, dispatched, n, k=4096):
+    """alu_f32 with `dispatched` threads in one group, of which the first `n` (p.n) do the loop and the rest return at once."""
+    p = np.array([(n, n, k, 0, 0.999, 0.001, 0, 0)], dtype=P)[0]
+    return library.dispatch("alu_f32", threads=(dispatched, 1, 1), threadgroup=(dispatched, 1, 1),
+                            buffers={0: p, 1: host.Buffer.zeros(max(dispatched * 4, 64))}, checks="lines")
+
+
+def test_per_thread_max_is_the_work_of_one_working_thread_when_half_the_threads_return_at_once(calib_ops):
+    # the shape of sweep_alu_f32_t05: 64 threads dispatched, p.n = 32 of them loop 4096 times, 32 return at the bound check
+    half = alu_f32_run(calib_ops, 64, 32).counters
+    one = alu_f32_run(calib_ops, 1, 1).counters["ops"]          # a dispatch of exactly one working thread
+    full = alu_f32_run(calib_ops, 64, 64).counters["ops"]
+    o = half["ops"]
+    assert half["threads"] == 64
+    assert o["per_thread_max"]["fma"] == 4096                    # by hand: one fused multiply-add per iteration
+    assert o["per_thread_max"] == {c: one[c] for c in CLASSES}   # every class: what a lone working thread executes
+    assert full["per_thread_max"] == o["per_thread_max"]         # and a full grid shows the same busiest thread
+    # the average over the dispatched threads is what the idle half pulled down
+    assert o["per_thread"]["fma"] == 2048.0 and o["fma"] == 32 * 4096
+    assert o["per_thread"]["int"] < 0.55 * o["per_thread_max"]["int"]
+    assert full["per_thread"]["int"] > 0.99 * full["per_thread_max"]["int"]
+
+
+def test_per_thread_max_keeps_each_threads_count_across_a_barrier(ops_lib):
+    # thread i does i fused multiply-adds, waits at a barrier (the fiber is switched out), then does i more
+    o = ops_lib.dispatch("ramp_barrier", threads=(64, 1, 1), threadgroup=(64, 1, 1),
+                         buffers={0: host.Buffer.zeros(4096)}, checks="lines").counters["ops"]
+    assert o["fma"] == 2 * sum(range(64))                        # 4032 over the group
+    assert o["per_thread_max"]["fma"] == 2 * 63                  # the last thread: 126, none of the others' work
+    assert o["per_thread_max"]["fp32"] == 2 * 63
+
+
+def test_a_collectives_own_arithmetic_belongs_to_no_thread(ops_lib):
+    n = 100
+    bufs = {0: data(), 1: host.Buffer.zeros(4096), 2: np.uint32(n)}
+    r = run(ops_lib, "sum_then_fmas", bufs=bufs)
+    o = r.counters["ops"]
+    assert r.counters["simd_collectives"] == 8
+    assert o["fma"] == 256 * n and o["fp32"] > o["fma"]          # the sum's adds are in the totals ...
+    assert o["per_thread_max"]["fma"] == n and o["per_thread_max"]["fp32"] == n   # ... and in no thread's count
+
+
+def test_per_thread_max_resets_between_dispatches(calib_ops):
+    big = alu_f32_run(calib_ops, 64, 64).counters["ops"]["per_thread_max"]["fma"]
+    small = alu_f32_run(calib_ops, 64, 64, k=16).counters["ops"]["per_thread_max"]["fma"]
+    assert big == 4096 and small == 16
+
+
+def test_a_module_without_the_accumulator_reports_no_per_thread_max():
+    class R:
+        counters = {"threads": 4}
+    r = R()
+    host._attach_ops(r, ([{"function": "f", **{c: 1 for c in CLASSES}}], [3], None))
+    assert r.counters["ops"]["fp32"] == 3 and "per_thread_max" not in r.counters["ops"]
+    assert r.counters["ops"]["per_thread"]["fp32"] == 0.75
+
+
 def test_transcendentals_count_by_call(ops_lib):
     o = run(ops_lib, "trans").counters["ops"]
     assert o["transcendental"] == 5 * 256                        # exp, log, sin, sqrt, pow
@@ -247,7 +307,7 @@ def test_a_plain_build_has_no_ops_and_a_different_cache_key():
     plain = build.compile(MSL, flavour="checked")
     instr = build.compile(MSL, flavour="checked", ops=True)
     assert plain.path != instr.path and not plain.ops and instr.ops
-    assert "ops" not in run(host.Library(plain.path), "unit_stride").counters
+    assert "ops" not in run(host.Library(plain.path), "unit_stride").counters      # no counters, so no per_thread_max either
     table = json.loads(instr.path.with_name("ops.json").read_text())
     assert table["classes"] == list(opcount.CLASSES) and len(table["table"]) > 10
 
