@@ -1,0 +1,88 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep4_copy_1k",
+ "description": "copy_f32 of 2^10 elements (sweep_copy_f32_n10 at inner 1000).",
+ "source": "../calib/kernels.metal",
+ "kernel": "copy_f32",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   16,
+   1,
+   1
+  ],
+  "threadgroup": [
+   64,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "inline": [
+    [
+     "u32",
+     1024
+    ],
+    [
+     "u32",
+     1024
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     0
+    ]
+   ]
+  },
+  "1": {
+   "fill": "unit_f32",
+   "count": 1024
+  },
+  "2": {
+   "fill": "zeros",
+   "bytes": 4096
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "exact": true,
+   "check_indices": [
+    0,
+    1,
+    1023
+   ]
+  }
+ ],
+ "timing": {
+  "inner": 1000
+ },
+ "meta": {
+  "sweep4": {
+   "kind": "dispatch",
+   "variant": "copy",
+   "n": 1024
+  }
+ }
+}

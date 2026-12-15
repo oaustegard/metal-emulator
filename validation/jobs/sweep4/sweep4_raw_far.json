@@ -1,0 +1,82 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep4_raw_far",
+ "description": "One thread loads d[0] and stores d[64]: it reads the buffer the previous dispatch wrote, but not the line.",
+ "source": "kernels.metal",
+ "kernel": "raw_far",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   1,
+   1,
+   1
+  ],
+  "threadgroup": [
+   1,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "inline": [
+    [
+     "u32",
+     1
+    ],
+    [
+     "u32",
+     1
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "f32",
+     1.0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     0
+    ]
+   ]
+  },
+  "1": {
+   "fill": "zeros",
+   "bytes": 512
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 1,
+   "dtype": "f32",
+   "exact": true,
+   "check_indices": [
+    0,
+    64
+   ]
+  }
+ ],
+ "timing": {
+  "inner": 1000
+ },
+ "meta": {
+  "sweep4": {
+   "kind": "dispatch",
+   "variant": "read-after-write, other line of the buffer"
+  }
+ }
+}

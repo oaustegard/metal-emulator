@@ -1,0 +1,85 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep4_tiny_copy",
+ "description": "One thread loads one buffer and stores another (sweep2_tiny_copy at inner 1000).",
+ "source": "../sweep2/kernels.metal",
+ "kernel": "tiny_copy",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   1,
+   1,
+   1
+  ],
+  "threadgroup": [
+   1,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "inline": [
+    [
+     "u32",
+     1
+    ],
+    [
+     "u32",
+     1
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "f32",
+     1.5
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     0
+    ]
+   ]
+  },
+  "1": {
+   "fill": "unit_f32",
+   "count": 4
+  },
+  "2": {
+   "fill": "zeros",
+   "bytes": 16
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 2,
+   "dtype": "f32",
+   "exact": true,
+   "check_indices": [
+    0
+   ]
+  }
+ ],
+ "timing": {
+  "inner": 1000
+ },
+ "meta": {
+  "sweep4": {
+   "kind": "dispatch",
+   "variant": "load another buffer"
+  }
+ }
+}

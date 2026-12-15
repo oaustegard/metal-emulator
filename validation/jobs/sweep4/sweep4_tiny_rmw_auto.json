@@ -1,0 +1,78 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep4_tiny_rmw_auto",
+ "description": "calib_tiny with the pass length chosen by the probe instead of a fixed 1000.",
+ "source": "../calib/kernels.metal",
+ "kernel": "tiny",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   1,
+   1,
+   1
+  ],
+  "threadgroup": [
+   1,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "inline": [
+    [
+     "u32",
+     1
+    ],
+    [
+     "u32",
+     1
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "f32",
+     1.0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     0
+    ]
+   ]
+  },
+  "1": {
+   "fill": "zeros",
+   "bytes": 16
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 1,
+   "dtype": "f32",
+   "exact": true,
+   "check_indices": [
+    0
+   ]
+  }
+ ],
+ "meta": {
+  "sweep4": {
+   "kind": "dispatch",
+   "variant": "read-after-write, same word, probed inner"
+  }
+ }
+}

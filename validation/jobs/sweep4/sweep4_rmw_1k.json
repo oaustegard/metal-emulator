@@ -1,0 +1,84 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep4_rmw_1k",
+ "description": "rmw_f32 on 2^10 elements: the read-after-write version of sweep4_copy_1k.",
+ "source": "kernels.metal",
+ "kernel": "rmw_f32",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   16,
+   1,
+   1
+  ],
+  "threadgroup": [
+   64,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "inline": [
+    [
+     "u32",
+     1024
+    ],
+    [
+     "u32",
+     1024
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "f32",
+     1.0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     0
+    ]
+   ]
+  },
+  "1": {
+   "fill": "zeros",
+   "bytes": 4096
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 1,
+   "dtype": "f32",
+   "exact": true,
+   "check_indices": [
+    0,
+    1,
+    1023
+   ]
+  }
+ ],
+ "timing": {
+  "inner": 1000
+ },
+ "meta": {
+  "sweep4": {
+   "kind": "dispatch",
+   "variant": "read-after-write",
+   "n": 1024
+  }
+ }
+}

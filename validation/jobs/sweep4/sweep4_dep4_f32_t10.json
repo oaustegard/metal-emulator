@@ -1,0 +1,84 @@
+{
+ "format": "metal-job/1",
+ "name": "sweep4_dep4_f32_t10",
+ "description": "dep4_f32 on 1024 threads (16 groups of 64), 4096 iterations of 4 dependent x * x + c steps per iteration.",
+ "source": "kernels.metal",
+ "kernel": "dep4_f32",
+ "dispatch": {
+  "mode": "threadgroups",
+  "grid": [
+   16,
+   1,
+   1
+  ],
+  "threadgroup": [
+   64,
+   1,
+   1
+  ]
+ },
+ "buffers": {
+  "0": {
+   "inline": [
+    [
+     "u32",
+     1024
+    ],
+    [
+     "u32",
+     1024
+    ],
+    [
+     "u32",
+     4096
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "f32",
+     0.0
+    ],
+    [
+     "f32",
+     0.1875
+    ],
+    [
+     "u32",
+     0
+    ],
+    [
+     "u32",
+     0
+    ]
+   ]
+  },
+  "1": {
+   "fill": "zeros",
+   "bytes": 4096
+  }
+ },
+ "outputs": [
+  {
+   "buffer": 1,
+   "dtype": "f32",
+   "rtol": 0.0001,
+   "atol": 0.0001,
+   "check_indices": [
+    0,
+    1,
+    1023
+   ]
+  }
+ ],
+ "meta": {
+  "sweep4": {
+   "kind": "dep",
+   "steps": 4,
+   "chains": 1,
+   "threads": 1024,
+   "dtype": "f32"
+  }
+ }
+}

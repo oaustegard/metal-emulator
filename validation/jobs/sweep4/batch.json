@@ -1,0 +1,26 @@
+{
+ "format": "metal-batch/1",
+ "description": "Read-after-write dispatches and dependency chains of 1 to 8 steps (validation/README.md \"sweep4\").",
+ "jobs": [
+  "sweep4_tiny_store.json",
+  "sweep4_tiny_copy.json",
+  "sweep4_tiny_rmw.json",
+  "sweep4_tiny_rmw_auto.json",
+  "sweep4_raw_far.json",
+  "sweep4_rmw_32.json",
+  "sweep4_rmw_1k.json",
+  "sweep4_copy_1k.json",
+  "sweep4_rmw_4mb.json",
+  "sweep4_copy_4mb.json",
+  "sweep4_dep1_f32_t10.json",
+  "sweep4_dep2_f32_t10.json",
+  "sweep4_dep4_f32_t10.json",
+  "sweep4_dep8_f32_t10.json",
+  "sweep4_dep4x2_f32_t10.json",
+  "sweep4_dep1_u32_t10.json",
+  "sweep4_dep4_u32_t10.json",
+  "sweep4_dep4_f32_t05.json",
+  "sweep4_dep8_f32_t14.json",
+  "sweep4_dep8_f32_t18.json"
+ ]
+}
