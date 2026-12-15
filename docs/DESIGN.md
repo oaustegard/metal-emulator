@@ -368,10 +368,10 @@ example abbreviates `per_thread`.
 Diagnostic kinds:
 
 - `oob`: an access outside a buffer or the threadgroup arena.
-- `race`: two unordered accesses to one word, at least one a write.
-- `uninit`: a read of threadgroup memory no thread has written. A warning,
-  because Metal leaves that memory undefined without calling the read illegal,
-  and a kernel may read it and discard the value.
+- `race`: two unordered accesses to one word, at least one a write. An error, except class `lockstep` (two
+  lanes of one SIMD-group, which run in lockstep on Apple GPUs), which is a warning.
+- `uninit`: a read of threadgroup memory no thread has written. A warning: the read is legal Metal and
+  returns an undefined value, which is a bug only if the kernel uses it.
 - `barrier_divergence`: threads of a group reached different barriers or not
   all reached one. A warning when the missing threads had returned early.
 - `collective_divergence`: lanes of a SIMD-group entered a collective from
@@ -379,18 +379,19 @@ Diagnostic kinds:
 - `tg_overflow`: the kernel's threadgroup variables exceed the threadgroup
   memory limit; the run continues on storage outside the arena, which the
   detectors do not watch.
-- `deadlock`: threads wait on each other and none can proceed.
+- `deadlock`: every thread still running is blocked at a barrier or a threadgroup collective that none of
+  them can release, or threads did nothing but atomics for `METALEMU_SPIN_LIMIT` consecutive yields to the scheduler (a
+  spin-wait that never ends). The dispatch is aborted.
 - `fault`: a memory fault in kernel code outside any guarded region, such as a
   null pointer from an unbound buffer. Its `pc_exact: true` marks the PC as the
   faulting instruction, so symbolisation maps it to the right source line.
-- `unsupported`: the kernel used a feature the emulator does not model, or
-  device-race tracking was skipped because its shadow memory would exceed the
-  cap. The `what` field says which.
+- `unsupported`: the kernel used a feature the emulator does not model (an error), or device-race
+  tracking was skipped because its shadow memory would exceed `MSL_RACE_SHADOW_MB` (a warning: the run is otherwise
+  checked). The `what` field says which.
 - `mpp_extent`: a `matmul2d` run summed elements past an operand's k extent
-  (see Decisions). A warning.
+  (Decisions, `matmul2d` bullet). A warning.
 
-Every kind not marked as a warning is an error. A `race` is an error except
-class `lockstep`.
+Every kind not marked as a warning is an error.
 
 ### Coalescing counters
 
