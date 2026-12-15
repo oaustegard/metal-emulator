@@ -1,0 +1,76 @@
+{
+ "kernel": "dep8_f32",
+ "ok": true,
+ "counters": {
+  "threads": 2048,
+  "threadgroups": 32,
+  "simdgroups": 64,
+  "barriers": 0,
+  "simdgroup_barriers": 0,
+  "simd_collectives": 0,
+  "group_collectives": 0,
+  "atomics": 0,
+  "tg_alloc": 0,
+  "yields": 0,
+  "tg_bytes": {
+   "read": 0,
+   "write": 0
+  },
+  "tg_simd_accesses": 0,
+  "tg_bank_conflicts": 0,
+  "simd_table_overflows": 0,
+  "buffers": {
+   "0": {
+    "read": 32768,
+    "write": 0,
+    "lines_read": 1,
+    "lines_written": 0,
+    "span_lines_read": 1,
+    "simd_accesses": 256,
+    "simd_lines": 256
+   },
+   "1": {
+    "read": 0,
+    "write": 8192,
+    "lines_read": 0,
+    "lines_written": 64,
+    "span_lines_read": 0,
+    "simd_accesses": 64,
+    "simd_lines": 64
+   }
+  },
+  "ops": {
+   "fp32": 67110912,
+   "fp16": 0,
+   "fma": 67108864,
+   "conv": 2048,
+   "int": 16789504,
+   "transcendental": 0,
+   "loads": 16384,
+   "stores": 2048,
+   "branches": 8392704,
+   "per_thread": {
+    "fp32": 32769.0,
+    "fp16": 0.0,
+    "fma": 32768.0,
+    "conv": 1.0,
+    "int": 8198.0,
+    "transcendental": 0.0,
+    "loads": 8.0,
+    "stores": 1.0,
+    "branches": 4098.0
+   },
+   "per_thread_max": {
+    "fp32": 32769,
+    "fp16": 0,
+    "fma": 32768,
+    "conv": 1,
+    "int": 8198,
+    "transcendental": 0,
+    "loads": 8,
+    "stores": 1,
+    "branches": 4098
+   }
+  }
+ }
+}

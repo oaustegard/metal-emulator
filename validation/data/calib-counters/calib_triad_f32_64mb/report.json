@@ -25,6 +25,7 @@
     "write": 0,
     "lines_read": 1,
     "lines_written": 0,
+    "span_lines_read": 1,
     "simd_accesses": 1572864,
     "simd_lines": 1572864
    },
@@ -33,6 +34,7 @@
     "write": 0,
     "lines_read": 524288,
     "lines_written": 0,
+    "span_lines_read": 524288,
     "simd_accesses": 524288,
     "simd_lines": 524288
    },
@@ -41,6 +43,7 @@
     "write": 0,
     "lines_read": 524288,
     "lines_written": 0,
+    "span_lines_read": 524288,
     "simd_accesses": 524288,
     "simd_lines": 524288
    },
@@ -49,6 +52,7 @@
     "write": 67108864,
     "lines_read": 0,
     "lines_written": 524288,
+    "span_lines_read": 0,
     "simd_accesses": 524288,
     "simd_lines": 524288
    }
@@ -62,6 +66,7 @@
    "transcendental": 0,
    "loads": 184549376,
    "stores": 16777216,
+   "branches": 16777216,
    "per_thread": {
     "fp32": 1.0,
     "fp16": 0.0,
@@ -70,7 +75,19 @@
     "int": 6.0,
     "transcendental": 0.0,
     "loads": 11.0,
-    "stores": 1.0
+    "stores": 1.0,
+    "branches": 1.0
+   },
+   "per_thread_max": {
+    "fp32": 1,
+    "fp16": 0,
+    "fma": 1,
+    "conv": 0,
+    "int": 6,
+    "transcendental": 0,
+    "loads": 11,
+    "stores": 1,
+    "branches": 1
    }
   }
  }

@@ -1,23 +1,27 @@
-"""Calibration of metalemu.timing against the metal-calib kernels measured on the M5 Max.
+"""Calibration of metalemu.timing against the calib, sweep and sweep2 to sweep5 jobs measured on the M5 Max.
 
     python3 -m metalemu.timing fit [--runs metal.json metal-rerun.json] [--counters DIR]
                                    [--jobs validation/jobs] [--write] [--report validation/README.md]
 
-Cases are the calib, sweep, sweep2 and sweep3 jobs (validation/jobs/{calib,sweep,sweep2,sweep3}) that have a measured GPU time. Their counters come
-from an emulator run when --counters DIR holds <job>/report.json, and otherwise from `analytic()`:
-the kernels are simple enough that the bytes, lines and operations each touches are known exactly
-from the job file. Times come from the Mac: results.json files written by validation/mac/metal_run.swift.
+Cases are the calib, sweep and sweep2 to sweep5 jobs (validation/jobs/{calib,sweep,sweep2,...,sweep5}) that have a measured GPU time
+(COLD lists the measurements left out because the GPU was still coming up from idle). Their counters come
+from an emulator run when --counters DIR holds <job>/report.json, and otherwise from `analytic()`,
+which covers the kernels of the calib, sweep and sweep2 jobs (the sweep4 jobs on `tiny`, `tiny_store`,
+`tiny_copy` and `copy_f32` included): they are simple enough that the bytes, lines and operations each
+touches are known exactly from the job file. The other kernels need --counters. Times come from the Mac: results.json files written by validation/mac/metal_run.swift.
 
 The fit minimises the squared log ratio of predicted to measured time over the in-sample cases, with
 Levenberg-Marquardt in log-parameter space and a weak pull toward the starting constants for
-directions the data does not fix. Constants no in-sample case moves keep their starting value and
+directions the data does not fix, and a penalty that keeps the latencies in order (ORDERED).
+Constants no in-sample case moves keep their starting value and
 their status (prior). Held-out cases are chosen before fitting by a fixed rule (HOLDOUT_RULE) and
 never touch the fit.
 
 Op-count convention of `analytic()` (what the emulator's op counter must also follow, or the ALU
 constants must be refitted with its counts): one ALU instruction is one op; a fused multiply-add,
 add, compare, shift, logic op, conversion, address calculation or loop-counter update counts 1; loads,
-stores and branches do not count.
+stores and conditional branches are counted apart (`loads`, `stores`, `branches`). HAND gives each kernel's
+`ilp` and `lilp`, which no counter measures.
 """
 from __future__ import annotations
 
@@ -41,8 +45,10 @@ import gen_jobs as gj  # noqa: E402
 DEFAULT_RUNS = [VALIDATION / "results" / "2026-12-12-m5max" / "results.json",
                 VALIDATION / "results" / "2026-12-13-m5max-bridge" / "results.json",
                 VALIDATION / "results" / "2026-12-13-m5max-sweep2" / "results.json",
-                VALIDATION / "results" / "2026-12-13-m5max-sweep3" / "results.json"]
-DEFAULT_JOBS = [gj.JOBS_DIR, gj.JOBS_DIR / "sweep2", gj.JOBS_DIR / "sweep3"]    # the root batch (calib, sweep), and the sweep2 and sweep3 sets, which have their own batches
+                VALIDATION / "results" / "2026-12-13-m5max-sweep3" / "results.json",
+                *(VALIDATION / "results" / f"2026-12-15-m5max-{r}" / "results.json"
+                  for r in ("sweep4-run1", "sweep4-run2", "sweep4-run3", "sweep4-warm1", "sweep4-warm2", "sweep5-run1", "sweep5-run2"))]
+DEFAULT_JOBS = [gj.JOBS_DIR, *(gj.JOBS_DIR / f"sweep{i}" for i in (2, 3, 4, 5))]    # the root batch (calib, sweep), and the sweep2 to sweep5 sets, which have their own batches
 HOLDOUT_RULE = ("Within each family of cases, ordered by size (copy and triad: MB per buffer; threadgroup sweeps: threads "
                 "per group; matvec: token columns; sweeps: log2 size), the cases at positions 1, 4, 7, ... (0-based) are held "
                 "out; the rest are in-sample. The rule was fixed before any fit. The first case of every family is "
@@ -73,9 +79,43 @@ def _buf(read=0, write=0, lines_read=0, lines_written=0, accesses=None, lines=No
     return b
 
 
+# What the emulator cannot measure: `ilp`, the ALU ops of one loop iteration (loop counter and compare included, as the
+# emulator counts them) over the iteration's dependent path through the data (the loop control excluded: it runs
+# alongside), and `lilp`, the loads of a thread in flight together (None: the model's default, `ilp`). A kernel with
+# no loop has ilp 1. Every kernel of validation/jobs/{calib,sweep,sweep2,sweep3,sweep4,sweep5} is listed.
+HAND: dict = {
+    "tiny": (1, None), "tiny_store": (1, None), "tiny_copy": (1, None), "copy_f32": (1, None), "triad_f32": (1, None),
+    "fill_f32": (1, None), "fill_f16": (1, None), "raw_far": (1, None), "rmw_f32": (1, None),
+    "alu_f32": (3, None), "alu_f16": (3, None),      # x = x * a + b: 1 op on the path, the counter and compare beside it
+    "alu_u32": (2, None),                            # the same on u32: multiply and add on the path, 4 ops per iteration
+    "alu2_f32": (2, None),                           # two dependent multiply-adds: 4 ops over a path of 2
+    "alu_ilp4_f32": (6, None),                       # four independent multiply-adds: 6 ops over a path of 1
+    "chase": (2, 1),                                 # 6 int ops per step over a path of 3 (add the load, add the stride, mask); each load needs the one before
+    "chase_lcg": (1.75, 1),                          # 7 int ops per step over a path of 4 (multiply, add, add the load, mask)
+    "matvec_reread_f32": (7, 2),                     # 6 int ops and 1 multiply-add over a path of 1 (the accumulator); 2 loads per iteration
+    "dep1_f32": (3, None), "dep2_f32": (2, None), "dep4_f32": (1.5, None), "dep8_f32": (1.25, None),
+    "dep16_f32": (18 / 16, None), "dep32_f32": (34 / 32, None),   # depN: N dependent steps and the counter and compare
+    "dep4x2_f32": (2.5, None), "dep8x2_f32": (2.25, None),        # two chains: 2N + 2 ops over a path of N
+    "dep1_u32": (2, None), "dep4_u32": (1.25, None), "dep8_u32": (18 / 16, None),   # 2 ops a step: 2N + 2 over a path of 2N
+}
+
+
+def hand_parallelism(job: dict) -> tuple:
+    """(ilp, lilp) of a job's kernel from HAND; matvec_<type>_<t> has t + 1 independent loads and an accumulator path of 1.
+    Raises ValueError for a kernel not listed."""
+    kern = job["kernel"]
+    if kern in HAND:
+        return HAND[kern]
+    m = re.fullmatch(r"matvec_(f32|f16)_(\d)", kern)
+    if m:
+        t = int(m.group(2))
+        return 3 + 2 * t, t + 1                      # 3 + t int ops and t multiply-adds per column over a path of 1; t + 1 loads
+    raise ValueError(f"no hand-set ilp for kernel {kern!r}")
+
+
 def analytic(job: dict) -> tuple[dict, dict]:
-    """(counters, ops) of a calib job, derived from the kernel source semantics and the job's parameters.
-    Only the kernels of validation/jobs/calib/kernels.metal are known."""
+    """(counters, ops) of a job, derived from the kernel source semantics and the job's parameters.
+    Known: the kernels of the calib, sweep and sweep2 jobs (the table `pa` below); any other raises ValueError."""
     kern = job["kernel"]
     p = _params(job)
     d = job["dispatch"]
@@ -93,6 +133,8 @@ def analytic(job: dict) -> tuple[dict, dict]:
           "matvec_reread_f32": 3}.get(kern, 2 if kern.startswith("fill_") else None)
     if pa is None and re.fullmatch(r"matvec_(f32|f16)_(\d)", kern):
         pa = 2 + int(kern[-1])                # the parameter fields the kernel reads: each is one SIMD access to the same line
+    if pa is None:
+        raise ValueError(f"no analytic counters for kernel {kern!r}")
     P = _buf(read=n * 8, lines_read=1, accesses=pa * sg_launched, lines=pa * sg_launched)   # `constant P &p`: n and row are read by every active thread, one line
     counters = {"threads": threads, "threadgroups": groups, "simdgroups": groups * sgs_per_group, "barriers": 0,
                 "simd_collectives": 0, "atomics": 0, "tg_bytes": {"read": 0, "write": 0}, "tg_alloc": 0, "buffers": {"0": P}}
@@ -111,18 +153,18 @@ def analytic(job: dict) -> tuple[dict, dict]:
     elif kern.startswith("fill_"):
         es = 4 if kern.endswith("f32") else 2
         counters["buffers"]["1"] = contiguous(n * es, write=True)
-        ops = {"int": 9 * n, "fp32": 3 * n, "ilp": 1}
+        ops = {"int": 9 * n, "fp32": 3 * n}
         if es == 2:
             ops["conv"] = n
     elif kern == "copy_f32":
         counters["buffers"]["1"] = contiguous(n * 4)
         counters["buffers"]["2"] = contiguous(n * 4, write=True)
-        ops = {"int": 2 * n, "ilp": 1}
+        ops = {"int": 2 * n}
     elif kern == "triad_f32":
         counters["buffers"]["1"] = contiguous(n * 4)
         counters["buffers"]["2"] = contiguous(n * 4)
         counters["buffers"]["3"] = contiguous(n * 4, write=True)
-        ops = {"int": 2 * n, "fp32": n, "ilp": 1}
+        ops = {"int": 2 * n, "fp32": n}
     elif kern in ("alu_f32", "alu_f16", "alu_u32"):
         counters["buffers"]["1"] = contiguous(n * 4, write=True)
         k = p["k"]
@@ -133,7 +175,6 @@ def analytic(job: dict) -> tuple[dict, dict]:
             ops = {"int": n * (3 + 2 * k), "fp32": n * 2, "fp16": n * k}
         else:
             ops = {"int": n * (2 + 3 * k)}
-        ops["ilp"] = 1.5                      # 3 ops per iteration (the value op, the counter increment and its compare) over a critical path of 2 steps (the counter and its compare)
     elif kern == "chase":
         # one thread, k dependent loads of s[idx], idx moving `stride` words on and wrapping at the mask: the lines it visits
         stride = job["buffers"]["0"]["inline"][6][1]
@@ -141,7 +182,7 @@ def analytic(job: dict) -> tuple[dict, dict]:
         counters["buffers"]["0"] = _buf(read=20, lines_read=1, accesses=5, lines=5)
         counters["buffers"]["1"] = _buf(read=4 * p["k"], lines_read=visited, accesses=p["k"], lines=p["k"])
         counters["buffers"]["2"] = _buf(write=4, lines_written=1, accesses=1, lines=1)
-        ops = {"int": 6 * p["k"] + 7, "ilp": 2}      # per step: the dependent idx + s[idx], + stride, & mask; the counter and its compare run alongside
+        ops = {"int": 6 * p["k"] + 7}      # per step: the dependent idx + s[idx], + stride, & mask; the counter and its compare run alongside
     elif kern in ("tiny_store", "tiny_copy"):
         counters["buffers"]["0"] = _buf(read=4, lines_read=1, accesses=1, lines=1)
         if kern == "tiny_store":
@@ -157,13 +198,12 @@ def analytic(job: dict) -> tuple[dict, dict]:
         chains = 2 if kern == "alu2_f32" else 4
         # setup: index, i & 1023, conversion and divide (and three adds for the extra chains); loop: the chain ops, counter and compare
         ops = {"int": n * (6 + 2 * k), "fp32": n * ((1 if chains == 2 else 7) + chains * k), "conv": n}
-        ops["ilp"] = 2 if kern == "alu2_f32" else 3
     elif kern == "matvec_reread_f32":
         cols = p["cols"]
         counters["buffers"]["1"] = _buf(read=n * cols * 4, lines_read=_lines(n * 32 * 4), accesses=nsg * cols, lines=nsg * cols * 32)
         counters["buffers"]["2"] = _buf(read=n * cols * 4, lines_read=_lines(cols * 4), accesses=nsg * cols, lines=nsg * cols)
         counters["buffers"]["3"] = _buf(write=n * 4, lines_written=_lines(n * 4), accesses=nsg, lines=nsg)
-        ops = {"int": n * (6 * cols + 6), "fp32": n * cols, "ilp": 2}
+        ops = {"int": n * (6 * cols + 6), "fp32": n * cols}
     elif m:
         ft, t = m.group(1), int(m.group(2))
         es = 4 if ft == "f32" else 2
@@ -175,7 +215,7 @@ def analytic(job: dict) -> tuple[dict, dict]:
                                         accesses=sgs * cols * t, lines=sgs * cols * t)   # x[t * cols + c]: the same address in every lane
         counters["buffers"]["3"] = _buf(write=n * t * 4, lines_written=_lines(n * t * 4), accesses=sgs * t, lines=sgs * t)
         per_iter_int = 3 + t                  # c++, c < cols, base + c, and t * cols + c for each column
-        ops = {"int": n * (cols * per_iter_int + 4 + t), "fp32": n * cols * t, "ilp": t + 1}
+        ops = {"int": n * (cols * per_iter_int + 4 + t), "fp32": n * cols * t}
         if ft == "f16":
             ops["conv"] = n * cols * (1 + t)  # one half->float conversion for w[...] and one per column for x[...]
     else:
@@ -190,8 +230,18 @@ def analytic(job: dict) -> tuple[dict, dict]:
     elif kern == "matvec_reread_f32":
         loop = 2 * p["cols"]
     ops["loads"] = n * (loop + fixed) + (threads - n) * 6      # a thread past n reads n and row, then returns
-    if kern == "chase":
-        ops["lilp"] = 1                       # each load needs the one before it
+    # conditional branches: the bounds check, and per loop the entry test and one latch per iteration
+    iters = {"chase": p["k"], "alu2_f32": p["k"], "alu_ilp4_f32": p["k"], "matvec_reread_f32": p["cols"]}.get(kern)
+    if kern in ("alu_f32", "alu_f16", "alu_u32"):
+        iters = p["k"]
+    if m:
+        iters = p["cols"]
+    nth = 1 if kern in ("tiny", "tiny_store", "tiny_copy", "chase") else n
+    ops["branches"] = threads if iters is None else nth * (iters + 2) + (threads - nth)
+    ilp, lilp = hand_parallelism(job)
+    ops["ilp"] = ilp
+    if lilp is not None:
+        ops["lilp"] = lilp
     return counters, ops
 
 
@@ -217,6 +267,19 @@ class Case:
     @property
     def spread(self) -> float:    # (max - min) / mean over the runs
         return (max(self.measured) - min(self.measured)) / self.meas if len(self.measured) > 1 else 0.0
+
+
+SWEEP4_DISPATCH = ["sweep4_tiny_store", "sweep4_tiny_copy", "sweep4_tiny_rmw", "sweep4_tiny_rmw_auto", "sweep4_raw_far",
+                   "sweep4_rmw_32", "sweep4_rmw_1k", "sweep4_copy_1k", "sweep4_rmw_4mb", "sweep4_copy_4mb"]
+# Measurements taken while the GPU clock was still coming up from idle, left out of every fit. calib_tiny is the first
+# job of the calib batch; the one-thread and 2^10-thread dispatch jobs open sweep4-run1..3. sweep4-warm1..2 measure the
+# same jobs after two heavy ones (validation/README.md "sweep4").
+COLD_START = ("Measured while the GPU clock was still rising from idle: calib_tiny, the first job of the calib batch, in "
+              "2026-12-12-m5max and 2026-12-13-m5max-bridge, and the first eight sweep4 dispatch jobs in 2026-12-15-m5max-sweep4-run1 "
+              "to run3 (sweep4-warm1 and warm2 measure them after a warm-up). These measurements are left out of every fit.")
+_COLD_SWEEP4 = set(SWEEP4_DISPATCH[:8])
+COLD = {"2026-12-12-m5max": {"calib_tiny"}, "2026-12-13-m5max-bridge": {"calib_tiny"},
+        **{f"2026-12-15-m5max-sweep4-run{i}": _COLD_SWEEP4 for i in (1, 2, 3)}}
 
 
 def family_of(job: dict):
@@ -251,6 +314,13 @@ def family_of(job: dict):
     s3 = meta.get("sweep3")
     if s3:
         return "sweep3_chase", s3["bytes"]
+    s4 = meta.get("sweep4") or meta.get("sweep5")
+    if s4:
+        if s4["kind"] == "dispatch":
+            return "sweep4_dispatch", SWEEP4_DISPATCH.index(job["name"])
+        if s4["kind"] == "dep":      # sweep4 and sweep5 alike: one family of dependency chains, ordered by grid, then chain
+            return "dep", math.log2(s4["threads"]) * 1000 + s4["steps"] * s4["chains"] + (0.5 if s4["dtype"] == "u32" else 0)
+        return None                  # sweep5_warm only brings the GPU clock up
     s = meta.get("sweep")
     if s:
         if s["kernel"] == "copy_f32":
@@ -276,7 +346,7 @@ def run_time(doc: dict, job: dict):
 def load_cases(runs=None, jobs_dir=None, counters_dir=None) -> list[Case]:
     """`jobs_dir`: a directory (or batch file) of jobs, or a list of them; default DEFAULT_JOBS."""
     runs = [Path(r) for r in (runs or DEFAULT_RUNS)]
-    docs = [json.loads(r.read_text()) for r in runs]
+    docs = [(COLD.get(_run_label(r), set()), json.loads(r.read_text())) for r in runs]
     dirs = [jobs_dir] if isinstance(jobs_dir, (str, Path)) else (jobs_dir or DEFAULT_JOBS)
     jobs = [j for d in dirs for j in gj.collect_jobs(Path(d))]
     cases = []
@@ -284,21 +354,21 @@ def load_cases(runs=None, jobs_dir=None, counters_dir=None) -> list[Case]:
         fam = family_of(job)
         if fam is None:
             continue
-        times = [t for t in (run_time(d, job) for d in docs) if t is not None]
+        times = [t for t in (run_time(d, job) for cold, d in docs if job["name"] not in cold) if t is not None]
         if not times:
             continue
         try:
             counters, ops = analytic(job)
-        except (ValueError, TypeError, KeyError):   # a kernel without analytic counters (sweep3's LCG chase): only an emulator run supplies them
-            counters, ops = None, ({"ilp": 1.75, "lilp": 1} if job["kernel"] == "chase_lcg" else {})
-            # chase_lcg: 7 int ops per step (mul, add, add, and, the loop counter and its compare, the index) over a critical path of 4 (mul, add, add of the load, and)
+        except (ValueError, KeyError):       # a kernel without analytic counters (sweep3 to sweep5): only an emulator run supplies them
+            ilp, lilp = hand_parallelism(job)
+            counters, ops = None, {"ilp": ilp, **({"lilp": lilp} if lilp is not None else {})}
         src = "analytic"
         if counters_dir:
             f = Path(counters_dir) / job["name"] / "report.json"
             if f.is_file():
                 counters, src = json.loads(f.read_text())["counters"], "emulator"
                 if isinstance(counters.get("ops"), dict):
-                    # measured by the ops=True build; `ilp` and `lilp` (independent chains, loads in flight per thread) cannot be measured, so they stay hand-set
+                    # measured by the ops=True build; `ilp` and `lilp` (ops per step of the dependent path, loads in flight per thread) cannot be measured, so they stay hand-set
                     ops = T.ops_from_counters(counters["ops"], ops.get("ilp"), ops.get("lilp"))
                     src = "emulator+ops"
         if counters is None:
@@ -312,7 +382,7 @@ def load_cases(runs=None, jobs_dir=None, counters_dir=None) -> list[Case]:
         cs.sort(key=lambda c: c.order)
         for i, c in enumerate(cs):
             c.rank = i
-            c.holdout = i % 3 == 1 and not fam.startswith(("sweep2", "sweep3"))   # every sweep2 and sweep3 case is in-sample: each exists to fix a constant
+            c.holdout = i % 3 == 1 and not fam.startswith(("sweep2", "sweep3"))   # every sweep2 and sweep3 case is in-sample: each is the only measurement of a constant
     return sorted(cases, key=lambda c: (list(by_family).index(c.family), c.rank))
 
 
@@ -321,7 +391,7 @@ def load_cases(runs=None, jobs_dir=None, counters_dir=None) -> list[Case]:
 INITIAL = [
     # (name, value, unit, provenance of the initial value, role). The twelve constants the calib data moves start from
     # generic values, so the held-out errors do not depend on numbers read off the held-out measurements; the others
-    # are placeholders (c_fp16, c_trans, mem_latency_us, latency_ns and the threadgroup, barrier, collective and atomic terms).
+    # are placeholders (c_fp16, c_trans and the threadgroup, barrier, collective and atomic terms).
     ('t_dispatch_us', 0.5, 'us',
      'generic starting value: the launch cost of a dispatch on an Apple GPU is well under a microsecond',
      'GPU time of one dispatch of a one-thread kernel inside a pass'),
@@ -340,12 +410,15 @@ INITIAL = [
     ('tg_launch_ns', 1.0, 'ns',
      'generic starting value, not read from the measurements',
      'front-end cost per threadgroup; a floor on the time of a kernel with many small groups'),
-    ('chain_rate_gops', 1000.0, 'Gop/s',
-     'generic starting value, not read from the measurements',
-     'ALU ops per second one independent dependency chain per thread sustains with the GPU full'),
     ('peak_rate_gops', 5000.0, 'Gop/s',
      'generic starting value, not read from the measurements',
-     'ALU ops per second when every thread has enough independent work'),
+     'ALU ops per second (in fp32 ops) of a GPU full of threads'),
+    ('branch_rate_gops', 1000.0, 'G/s',
+     'generic starting value, not read from the measurements',
+     'loop iterations (conditional branches) per second a GPU full of threads retires'),
+    ('drain_frac', 0.5, '',
+     'generic starting value, not read from the measurements',
+     'share of one thread\'s serial time a full GPU adds on top of its throughput time: the last threads to start finish after the rest'),
     ('c_fp16', 1.0, '',
      'initial value: alu_f16 and alu_f32 take the same time (11.5 ms); only alu_f16 has fp16 arithmetic, and the hold-out rule leaves it out of the fit, so this stays a prior',
      'cost of a half-precision arithmetic op in fp32 ops'),
@@ -356,11 +429,8 @@ INITIAL = [
      'generic starting value, not read from the measurements',
      'cost of an integer op in fp32 ops'),
     ('c_trans', 4.0, '',
-     'placeholder: not measured by metal-calib; order-of-magnitude placeholder until the validation/jobs tgbar jobs are measured on the Mac',
+     'prior: no measured job runs transcendental ops; an order-of-magnitude value',
      'cost of a transcendental op in fp32 ops'),
-    ('chain_us', 0.5, 'us',
-     'generic starting value, not read from the measurements',
-     'extra time of a dispatch that loads what the previous dispatch of the pass stored (a read-after-write across dispatches)'),
     ('mem_latency_us', 0.1, 'us',
      'generic starting value, not read from the measurements',
      'wait for one cache line of a working set the L2 holds, fetched by a thread that cannot run ahead (a dependent load that misses the L1); also the floor a dispatch that touches memory pays once'),
@@ -382,29 +452,35 @@ INITIAL = [
     ('tlb_latency_us', 0.2, 'us',
      'generic starting value, not read from the measurements',
      'extra wait of a line whose page the TLBs do not map (the page-walk cost), reached once the working set is far past tlb_reach_mb'),
-    ('latency_ns', 5.0, 'ns',
-     'generic starting value: a dependent ALU instruction takes a handful of cycles at a GPU clock near 1.4 GHz',
-     'time of one dependent instruction step in a thread (one op of the critical path, loop control included)'),
+    ('t_iter_ns', 10.0, 'ns',
+     'generic starting value, not read from the measurements',
+     'least time of one loop iteration in a thread: the loop control alone (counter, compare, branch)'),
+    ('t_step_ns', 2.0, 'ns',
+     'generic starting value: a dependent ALU instruction takes a few cycles at a GPU clock near 1.5 GHz',
+     'time of one dependent step of the data in a thread (an op on the critical path, loop control excluded)'),
+    ('t_loop_ns', 5.0, 'ns',
+     'generic starting value, not read from the measurements',
+     'loop overhead of an iteration whose dependent steps take longer than t_iter'),
     ('l1_ns', 10.0, 'ns',
      'generic starting value: the load-to-use time of a load that hits the L1 is some tens of cycles',
      'time a thread waits for a load that hits the L1, once per group of loads in flight together'),
     ('tg_bw_gbs', 8000.0, 'GB/s',
-     'not measured by metal-calib; order-of-magnitude placeholder until the validation/jobs tgbar jobs are measured on the Mac',
+     'prior: no measured job isolates it; an order-of-magnitude value',
      'aggregate threadgroup-memory bandwidth'),
     ('barrier_latency_ns', 80.0, 'ns',
-     'not measured by metal-calib; order-of-magnitude placeholder until the validation/jobs tgbar jobs are measured on the Mac',
+     'prior: no measured job isolates it; an order-of-magnitude value',
      'cost of one threadgroup_barrier for one threadgroup'),
     ('tg_concurrency', 320.0, '',
-     'not measured by metal-calib; order-of-magnitude placeholder until the validation/jobs tgbar jobs are measured on the Mac',
+     'prior: no measured job isolates it; an order-of-magnitude value',
      'threadgroups executing at once across the GPU (divides the barrier cost)'),
     ('collective_latency_ns', 20.0, 'ns',
-     'not measured by metal-calib; order-of-magnitude placeholder until the validation/jobs tgbar jobs are measured on the Mac',
+     'prior: no measured job isolates it; an order-of-magnitude value',
      'cost of one SIMD-group collective (simd_sum, shuffle) for one SIMD-group'),
     ('simd_concurrency', 2000.0, '',
-     'not measured by metal-calib; order-of-magnitude placeholder until the validation/jobs tgbar jobs are measured on the Mac',
+     'prior: no measured job isolates it; an order-of-magnitude value',
      'SIMD-groups executing at once across the GPU (divides the collective cost)'),
     ('atomic_ns', 0.5, 'ns',
-     'not measured by metal-calib; order-of-magnitude placeholder until the validation/jobs tgbar jobs are measured on the Mac',
+     'prior: no measured job isolates it; an order-of-magnitude value',
      'aggregate cost per uncontended atomic operation'),
 ]
 INITIAL_TARGET = 'Apple M5 Max GPU, 128 GB unified memory, macOS 27.2.1 (build 26B131); quantities are GPU microseconds of one dispatch inside a pass'
@@ -417,19 +493,25 @@ def initial_constants() -> T.Constants:
 
 
 FREE = ["t_dispatch_us", "bw_dram_gbs", "bw_cache_gbs", "cache_s0_mb", "cache_p", "tg_launch_ns",
-        "chain_rate_gops", "peak_rate_gops", "c_fp16", "c_conv", "c_int", "latency_ns", "l1_ns", "chain_us", "mem_latency_us",
+        "peak_rate_gops", "branch_rate_gops", "drain_frac", "c_fp16", "c_conv", "c_int", "t_iter_ns", "t_step_ns", "t_loop_ns",
+        "l1_ns", "mem_latency_us",
         "l2_cap_mb", "slc_latency_us", "slc_cap_mb", "dram_latency_us", "tlb_reach_mb", "tlb_latency_us"]
 # Only the sweep jobs (grids too small to fill the GPU) show the serial floor; without sweep cases they keep their starting value.
-SWEEP_ONLY = {"latency_ns", "l1_ns"}
+SWEEP_ONLY = {"t_iter_ns", "t_step_ns", "t_loop_ns", "l1_ns", "drain_frac"}
 BOUNDS = {"t_dispatch_us": (0.2, 10), "bw_dram_gbs": (50, 2000), "bw_cache_gbs": (100, 5000), "cache_s0_mb": (1, 512),
-          "cache_p": (1, 12), "tg_launch_ns": (0.01, 50), "chain_rate_gops": (100, 1e5),
+          "cache_p": (1, 12), "tg_launch_ns": (0.01, 50), "branch_rate_gops": (10, 1e5), "drain_frac": (0.01, 5),
           "peak_rate_gops": (100, 1e6), "c_fp16": (0.1, 10), "c_conv": (0.1, 20), "c_int": (0.2, 5),
           "mem_latency_us": (0.001, 20), "l2_cap_mb": (0.05, 64), "slc_latency_us": (0.01, 20), "slc_cap_mb": (1, 1024),
-          "dram_latency_us": (0.01, 20), "tlb_reach_mb": (4, 8192), "tlb_latency_us": (0.001, 20), "chain_us": (0.01, 20), "latency_ns": (0.1, 100), "l1_ns": (0.1, 500)}
+          "dram_latency_us": (0.01, 20), "tlb_reach_mb": (4, 8192), "tlb_latency_us": (0.001, 20), "t_iter_ns": (0.5, 200), "t_step_ns": (0.05, 50), "t_loop_ns": (0.01, 200), "l1_ns": (0.1, 500)}
 
 
 def predict_case(c: Case, consts: T.Constants, use_priors=True) -> float:
     return T.predict(c.counters, c.ops, consts, use_priors=use_priors).total_us
+
+
+# Latencies that must rise level by level. The six sweep3 chases fit a curve with DRAM faster than the system-level
+# cache as well as the physical one (equal residuals, 2026-12-15), so the fit is told the order.
+ORDERED = (("mem_latency_us", "slc_latency_us"), ("slc_latency_us", "dram_latency_us"))
 
 
 def _residuals(x, names, consts, cases, x0):
@@ -438,6 +520,7 @@ def _residuals(x, names, consts, cases, x0):
     r = [math.log(predict_case(c, cc) / c.meas) for c in cases]
     # a weak pull to the starting point keeps directions the data cannot fix where they were
     r += [0.02 * (v - v0) for v, v0 in zip(x, x0)]
+    r += [max(0.0, math.log(cc[a] / cc[b])) for a, b in ORDERED]
     return np.array(r)
 
 
@@ -507,7 +590,7 @@ def apply_provenance(consts: T.Constants, moved: list[str], cases: list[Case], r
     for n in moved:
         e = doc["constants"][n]
         e["status"] = "fitted"
-        e["provenance"] = (f"fitted by `python3 -m metalemu.timing fit` on {ntrain} in-sample cases (calib, sweep, sweep2 and sweep3 jobs), runs {src} "
+        e["provenance"] = (f"fitted by `python3 -m metalemu.timing fit` on {ntrain} in-sample cases (calib, sweep and sweep2 to sweep5 jobs), runs {src} "
                            f"(M5 Max); {e.get('role', '')}").strip().rstrip(";")
     doc["fit"] = {"date": date, "runs": [_run_label(r) for r in runs], "cases": len(cases), "in_sample": ntrain,
                   "held_out": len(cases) - ntrain, "holdout_rule": HOLDOUT_RULE, "counters": sorted({c.counters_source for c in cases})}
@@ -515,10 +598,12 @@ def apply_provenance(consts: T.Constants, moved: list[str], cases: list[Case], r
 
 
 # Starting values for the leave-one-family-out test, so that a constant only the left-out family could fix
-# stays uninformed instead of keeping a value read off the measurements being predicted: no stride
-# penalty, no overlap, unit op costs, and round numbers (not the fitted ones) for the two terms that are
-# only binding in a few cases (a threadgroup-launch limit of 1 ns per group, an ALU ceiling of 5000 Gop/s).
-NEUTRAL = {"tg_launch_ns": 1.0, "c_fp16": 1.0, "c_conv": 1.0, "c_int": 1.0, "peak_rate_gops": 5000.0}
+# stays uninformed instead of keeping a value read off the measurements being predicted: unit op costs, and
+# round numbers (not the fitted ones) for the terms that bind only in a full GPU or in a few cases (a
+# threadgroup-launch limit of 1 ns per group, an ALU rate of 5000 Gop/s, 1000 G loop iterations per second
+# and a drain of half a thread's time).
+NEUTRAL = {"tg_launch_ns": 1.0, "c_fp16": 1.0, "c_conv": 1.0, "c_int": 1.0, "peak_rate_gops": 5000.0,
+           "branch_rate_gops": 1000.0, "drain_frac": 0.5}
 
 
 def leave_family_out(cases: list[Case], consts: T.Constants | None = None) -> list[dict]:
@@ -528,7 +613,11 @@ def leave_family_out(cases: list[Case], consts: T.Constants | None = None) -> li
     start = initial_constants().with_values(**NEUTRAL)   # the same starting values as every fit, so nothing fitted to the left-out family leaks in
     global _LOFO_CTX
     fams = [f for f in dict.fromkeys(c.family for c in cases) if not f.startswith(("sweep2", "sweep3"))]
-    _LOFO_CTX = (cases, start)
+    # a neutral constant no case responds to (c_fp16 while no measured kernel is bound by half arithmetic) is fixed by no family: not reported
+    base = [predict_case(c, start) for c in cases]
+    seen = [n for n in NEUTRAL if any(abs(math.log(predict_case(c, start.with_values(**{n: start[n] * 1.05})) / b)) > 1e-6
+                                      for c, b in zip(cases, base))]
+    _LOFO_CTX = (cases, start, seen)
     try:
         import multiprocessing as mp
         with mp.get_context("fork").Pool(min(len(fams), mp.cpu_count())) as pool:
@@ -541,12 +630,13 @@ _LOFO_CTX: tuple | None = None
 
 
 def _lofo_one(fam: str) -> dict:
-    cases, start = _LOFO_CTX
+    cases, start, seen = _LOFO_CTX
     cs = [replace(c, holdout=(c.family == fam)) for c in cases]
     fitted, moved = fit(cs, start, starts=LOFO_STARTS)
-    errs = [predict_case(c, fitted) / c.meas - 1.0 for c in cs if c.family == fam]
-    return {"family": fam, "n": len(errs), "median_abs": float(np.median(np.abs(errs))), "max_abs": float(np.max(np.abs(errs))),
-            "bias": float(np.mean(errs)), "unidentified": [n for n in NEUTRAL if n not in moved]}
+    errs = {c.name: predict_case(c, fitted) / c.meas - 1.0 for c in cs if c.family == fam}
+    e = np.array(list(errs.values()))
+    return {"family": fam, "n": len(e), "median_abs": float(np.median(np.abs(e))), "max_abs": float(np.max(np.abs(e))),
+            "bias": float(np.mean(e)), "worst": max(errs, key=lambda k: abs(errs[k])), "unidentified": [n for n in seen if n not in moved]}
 
 
 LOFO_STARTS = 3
@@ -571,11 +661,12 @@ def format_hold_out(h: dict) -> str:
 
 
 def format_lofo(rows: list[dict]) -> str:
-    head = f"{'family left out':<16} {'n':>3} {'median |error|':>15} {'max |error|':>12} {'bias':>8}  constants nothing else fixes (left neutral)"
+    head = (f"{'family left out':<16} {'n':>3} {'median |error|':>15} {'max |error|':>12} {'bias':>8}  {'worst case':<28} "
+            f"constants nothing else fixes (left neutral)")
     out = [head, "-" * len(head)]
     for r in rows:
         out.append(f"{r['family']:<16} {r['n']:>3} {r['median_abs'] * 100:>14.1f}% {r['max_abs'] * 100:>11.1f}% {r['bias'] * 100:>+7.1f}%  "
-                   + (", ".join(r["unidentified"]) or "-"))
+                   f"{r.get('worst', '-'):<28} " + (", ".join(r["unidentified"]) or "-"))
     return "\n".join(out)
 
 
@@ -628,9 +719,7 @@ def _run_label(r) -> str:
 def _outlier_note(rows: list[dict]) -> str:
     ins = [r for r in rows if r["split"] == "fit"]
     w = max(ins, key=lambda r: abs(r["err"]))
-    return (f"The largest in-sample error is `{w['case']}` ({w['err'] * 100:+.0f}%), the outlier of the fit"
-            + ("; it runs the smallest grid of its sweep (2^5 threads). " if w["family"] == "sweep_alu" and w["case"].endswith("t05") else ". ")
-            + "No cause is identified.")
+    return f"The largest in-sample error is `{w['case']}` ({w['err'] * 100:+.0f}%)."
 
 
 def readme_block(rows: list[dict], s: dict, consts: T.Constants, runs, naive: dict, lofo: list[dict] | None = None,
@@ -638,26 +727,26 @@ def readme_block(rows: list[dict], s: dict, consts: T.Constants, runs, naive: di
     """The generated section of validation/README.md. ``sources``: the counters_source values of the cases."""
     if set(sources) == {"emulator+ops"}:
         how = ("Counters and op counts are measured by the emulator (`run_emulator.py --ops`, stored in `validation/data/calib-counters`, "
-               "fitted with `--counters`); only `ilp` is hand-set (`metalemu.timing_calib.analytic`).")
+               "fitted with `--counters`); only `ilp` and `lilp` are hand-set (`metalemu.timing_calib.HAND`).")
     elif set(sources) == {"analytic"}:
         how = "Counters are analytic (`metalemu.timing_calib.analytic`); `--counters DIR` fits emulator-run counters instead."
     else:
         how = f"Counters come from {', '.join(sorted(sources))}."
     lines = [REPORT_BEGIN, "", f"Runs fitted against (directories under `validation/results/`): {', '.join(_run_label(r) for r in runs)} "
-             f"(calib, sweep, sweep2 and sweep3 jobs, M5 Max, macOS 27.2.1). The constants are fitted on all of these runs together, and the `measured us` "
+             f"(calib, sweep and sweep2 to sweep5 jobs, M5 Max, macOS 27.2.1). The constants are fitted on all of these runs together, and the `measured us` "
              f"column is the mean of the median GPU times of the runs. "
-             f"{len(rows)} cases: {s['in_sample']['n']} in-sample, {s['held_out']['n']} held out (the two `calib_fill` jobs only check outputs and have no "
-             f"timing case). `error` is predicted over measured minus 1; `run spread` is (max - min) / mean of a case's times over the runs that measured it "
+             f"{len(rows)} cases: {s['in_sample']['n']} in-sample, {s['held_out']['n']} held out (the two `calib_fill` jobs only check outputs, `sweep5_warm` only "
+             f"warms the GPU, and `calib_tiny` was only measured cold: none is a timing case). `error` is predicted over measured minus 1; `run spread` is (max - min) / mean of a case's times over the runs that measured it "
              f"(0 for a case measured once); `binding` is the model's largest term. {how}", "",
-             f"Hold-out rule: {HOLDOUT_RULE}", "", "Per case, for the stored constants (the fit on all of the runs named at the start of this block):", "", "```", format_table(rows), "```", "",
+             f"Hold-out rule: {HOLDOUT_RULE}", "", f"Cold start: {COLD_START}", "", "Per case, for the stored constants (the fit on all of the runs named at the start of this block):", "", "```", format_table(rows), "```", "",
              "Summary of that table:", "", "```", format_summary(s), "```", "", _outlier_note(rows), "",
              *(["Leave-one-family-out. Training set of every row: all of the runs named at the start of this block, every family but the one left out (its in-sample and held-out cases "
-                "alike); the left-out family's own constants are never seen. This is not the stored fit, and `validation/README.md` \"Fit\" "
-                "gives the same test on other training sets:", "",
+                "alike); the left-out family's own constants are never seen. This is not the stored fit. "
+                "`worst case` is the family's case with the largest error in that fit:", "",
                 "```", format_lofo(lofo), "```", "",
                 "In the last column, a fit that leaves a family out sets the constants only that family determines (the ones listed in "
                 "`NEUTRAL` in `metalemu/timing_calib.py`) to a neutral value, because no other family fixes them. The column names those "
-                "that stayed at the neutral value in that fit; `-` means none did. The sweep2 and sweep3 families are not left out: each is the only data "
+                "that stayed at the neutral value in that fit; `-` means none did. A constant no case responds to is not listed. The sweep2 and sweep3 families are not left out: each is the only data "
                 "for the constants it measures, so predicting it from the rest would test nothing; they stay in every fit.", ""] if lofo else []),
              *([f"Held-out job: {format_hold_out(held)}.", ""] if held else []),
              f"Naive roofline for the f32 matvec at 1 column (unique bytes / {consts['bw_dram_gbs']:.0f} GB/s, the fitted `bw_dram_gbs` in `metalemu/timing_constants.json`): "
@@ -698,7 +787,7 @@ def main(argv=None) -> int:
     ap.add_argument("--counters", help="directory of <job>/report.json from emulator runs (default: analytic counters)")
     ap.add_argument("--write", action="store_true", help="write the fitted constants to the constants file")
     ap.add_argument("--report", metavar="README", help="rewrite the fit-report block of this file")
-    ap.add_argument("--date", default=None, help="date to stamp on written constants (default: from the first run file)")
+    ap.add_argument("--date", default=None, help="date to stamp on written constants (default: the latest date of the run files)")
     ap.add_argument("--no-fit", action="store_true", help="evaluate the stored constants without refitting")
     args = ap.parse_args(argv)
 
@@ -711,7 +800,7 @@ def main(argv=None) -> int:
         fitted, moved = T.Constants.load(args.constants), []
     else:
         fitted, moved = fit(cases, start)
-        date = args.date or next((json.loads(Path(r).read_text()).get("date", "")[:10] for r in args.runs if Path(r).exists()), "")
+        date = args.date or max((json.loads(Path(r).read_text()).get("date", "")[:10] for r in args.runs if Path(r).exists()), default="")
         fitted = apply_provenance(fitted, moved, cases, args.runs, date)
     rows = evaluate(cases, fitted)
     s = summarize(rows)

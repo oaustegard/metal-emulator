@@ -172,6 +172,8 @@ def test_alu_f32_counts_one_fma_per_iteration(calib_ops):
     assert o["fp32"] == pytest.approx(analytic_of("alu_f32", n, 4096)["fp32"], rel=1e-3)
     assert o["fp16"] == 0 and o["transcendental"] == 0 and o["stores"] == n
     assert o["int"] == pytest.approx(analytic_of("alu_f32", n, 4096)["int"], rel=1e-3)   # counter add + compare per iteration
+    # conditional branches: the loop latch 4096 times, the guard that skips an empty loop, the early-return test
+    assert o["branches"] == n * 4098 and o["per_thread_max"]["branches"] == 4098
 
 
 def test_alu_f16_counts_half_ops_not_float_plus_conversions(calib_ops):
@@ -348,6 +350,12 @@ def test_the_pass_counts_a_known_function_and_inserts_counters_after_phis():
     phi = next(i for i, ln in enumerate(lines) if "%q = phi" in ln)
     assert "__oc.p1" in lines[phi + 1] and "@__msl_ops_cnt" in lines[phi + 1]      # after the phi, before the first real instruction
     assert opcount.totals(t, [10, 3])["fp32"] == 10 * 5 + 3
+
+
+def test_conditional_branches_count_and_unconditional_ones_do_not():
+    assert opcount.classify("br i1 %c, label %a, label %b") == {"branches": 1}
+    assert opcount.classify("switch i32 %x, label %d [ i32 0, label %a ]") == {"branches": 1}
+    assert opcount.classify("br label %a") == {}
 
 
 def test_the_pass_leaves_a_fused_pair_that_has_another_user_alone():

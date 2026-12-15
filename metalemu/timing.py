@@ -19,39 +19,41 @@ Inputs
               simd_lines     distinct 128-byte lines they touched, summed over those instructions
             Their ratio is the coalescing factor (1 = the 32 lanes share a line, 32 = one line each).
   ops       optional (default: counters.ops, which an ops=True emulator run measures; DESIGN.md "Operation counts")
-            {fp32, fp16, conv, int, transcendental, ilp}: the arithmetic the kernel executed,
-            in ALU instructions (one fused multiply-add, add, compare, shift, address or loop-counter
-            op counts 1; memory instructions and branches do not), summed over all threads. fp16 is
-            half-precision arithmetic, conv is half<->float conversion (costed apart: on the M5 Max
-            a conversion costs several times a half FMA, see the fit report). `ilp` is the number
-            of independent dependency chains a thread runs (default 1; the emulator cannot measure it). `loads` is the
-            number of load instructions (summed over all threads; the emulator counts it) and `lilp` how many of a thread's
-            loads are in flight together (default `ilp`; also hand-set). `per_thread_max` (optional) is the same counts
-            for the busiest thread of the dispatch, the one with the most fp32 + fp16 + int + transcendental ops; the
-            emulator measures it, and the serial term uses it in place of the totals over the dispatched threads.
+            {fp32, fp16, conv, int, transcendental, loads, branches}: what the kernel executed, summed over all
+            threads. The arithmetic keys are ALU instructions (one fused multiply-add, add, compare, shift, address or
+            loop-counter op counts 1; loads, stores and branches do not); fp16 is half-precision arithmetic, conv is
+            half<->float conversion (costed apart: on the M5 Max a conversion costs several times a half FMA, see the fit
+            report). `loads` counts load instructions and `branches` conditional branches (one per loop iteration plus
+            the tests around the loop). `per_thread_max` (optional) holds the same counts for the busiest thread, the one
+            with the most fp32 + fp16 + int + transcendental ops; the serial term uses it, and without it the totals
+            over threads. Two numbers no counter measures are given by hand (timing_calib.HAND, or --ilp/--lilp):
+              ilp   ALU instructions of one loop iteration (loop control included) over the dependent path of its data
+                    (loop control excluded); 1 for a kernel without a loop
+              lilp  loads of one thread in flight together (default ilp)
             Without op counts the ALU term is None and the prediction is a lower bound.
 
 Model (all times in microseconds)
-  total = dispatch + chain + max(launch, body)
+  total = dispatch + max(launch, body)
   body  = dram + alu + tg_memory + barriers + collectives + atomics     (a thread waits, then computes: the terms add)
   dram  = mem_latency + 128 * lines / bandwidth(S)
           bandwidth(S) falls from bw_cache to bw_dram as the traffic S = 128 * unique lines grows past cache_s0
-  alu   = max(throughput, serial)
-          throughput = ops_eq / min(peak, ilp * chain_rate)           (ops_eq weighs op kinds; a GPU full of threads)
-          serial     = steps * latency + load_waits * l1 + sum over buffers of line_waits_b * miss_latency(span_b)   (what one thread cannot skip)
-          steps      = dependent instruction steps of the busiest thread = (fp32 + fp16 + int + c_trans * transcendental) / ilp,
-                       the counts being per_thread_max; without it (hand counts), the totals over the dispatched threads / threads
-                       (an independent chain overlaps the others; a half<->float conversion is no step: it rides on its load or arithmetic op)
-          load_waits = times a thread stalls for a load that hits the L1 = loads / lilp (loads in flight together), the loads
-                       being the busiest thread's (per_thread_max), or the total / threads without it
+  alu   = max(throughput, serial) + drain
+          serial     = max(iters * t_iter, steps * t_step + iters * t_loop) + load_waits * l1
+                       + sum over buffers of line_waits_b * miss_latency(span_b)          (what one thread cannot skip)
+          iters      = branches of the busiest thread (per_thread_max): the loop iterations it runs
+          steps      = (fp32 + fp16 + int + c_trans * transcendental) / ilp of the busiest thread: its dependent steps
+                       (a half<->float conversion is no step: it rides on its load or arithmetic op)
+          load_waits = loads / lilp of the busiest thread: the times it stalls for a load that hits the L1
           line_waits = cache lines one thread fetches one after another: for each buffer, lines_read / threads - 1 (not below 0)
           span_b     = address span of the lines read from the buffer (counters span_lines_read * 128; lines_read * 128 when absent)
           miss_latency(S) = mem_latency + (slc_latency - mem_latency) * past(S, l2_cap) + (dram_latency - slc_latency) * past(S, slc_cap)
                             + tlb_latency * past(S, tlb_reach)          past(S, C) = 1 / (1 + (C / S) ** EDGE_P)
                           the wait for a line of a working set of S bytes: the L2, then the system-level cache, then DRAM, plus the
                           page-walk cost of a working set beyond what the TLBs map
+          throughput = max(ops_eq / peak_rate, branches / branch_rate)   (totals over all threads; ops_eq weighs op kinds in fp32 ops)
+          drain      = drain_frac * serial * min(1, throughput / serial) ** DRAIN_Q
+                       (the last threads to start finish one serial time after the rest; it appears as the GPU fills)
           A grid too small to fill the GPU takes `serial` however little work it holds; a full one takes `throughput`.
-  chain = chain_us when a buffer is both read and written: the next dispatch loads what this one stored
   launch = threadgroups * tg_launch_ns   (a front-end limit that does not overlap with the rest)
 Constants live in timing_constants.json, each with a status (fitted, derived or prior) and its
 provenance; a prediction names the priors it leaned on. Failures degrade to None, never to 0: a
@@ -68,11 +70,12 @@ from pathlib import Path
 
 CONSTANTS_PATH = Path(__file__).with_name("timing_constants.json")
 LINE = 128                        # bytes per cache line the counters use
-EDGE_P = 4.0                      # sharpness of a capacity edge in miss_latency (a working set leaves a cache over about one octave)
+EDGE_P = 4.0                      # sharpness of a capacity edge in miss_latency (a working set leaves a cache over about one octave, a factor of 2)
+DRAIN_Q = 8.0                     # sharpness of the drain term: it switches on as the GPU fills (throughput reaching serial)
 MISS_CONSTS = ("mem_latency_us", "slc_latency_us", "dram_latency_us", "tlb_latency_us", "l2_cap_mb", "slc_cap_mb", "tlb_reach_mb")
 TERMS = ("dram", "alu", "tg_memory", "barriers", "collectives", "atomics")
 OP_KEYS = ("fp32", "fp16", "conv", "int", "transcendental")
-EXTRA_OP_KEYS = ("ilp", "lilp", "loads")     # not summed into the arithmetic: parallelism of the thread, and its load count
+EXTRA_OP_KEYS = ("ilp", "lilp", "loads", "branches")   # not summed into the arithmetic: parallelism of the thread, its loads and its conditional branches
 THREAD_KEY = "per_thread_max"                # ops key: the counts of the busiest thread (the serial term's input)
 
 
@@ -178,13 +181,13 @@ def _num(d: dict, key: str, where: str = "counters"):
 
 
 def ops_from_counters(o: dict, ilp: float | None = None, lilp: float | None = None) -> dict:
-    """The model's op dict from `counters.ops` of an ops=True run: the totals of fp32, fp16, conv, int, transcendental
-    and loads, and `per_thread_max` (the busiest thread's counts) when the run measured it (fma, stores and the
+    """The model's op dict from `counters.ops` of an ops=True run: the totals of fp32, fp16, conv, int, transcendental,
+    loads and branches, and `per_thread_max` (the busiest thread's counts) when the run measured it (fma, stores and the
     per_thread averages are not model inputs). `ilp` and `lilp` are not measurable
     here: pass them if known, else they are left out and the model assumes 1 (and lilp = ilp)."""
-    out = {k: o[k] for k in OP_KEYS + ("loads",) if o.get(k) is not None}
+    out = {k: o[k] for k in OP_KEYS + ("loads", "branches") if o.get(k) is not None}
     if isinstance(o.get(THREAD_KEY), dict):
-        out[THREAD_KEY] = {k: o[THREAD_KEY][k] for k in OP_KEYS + ("loads",) if o[THREAD_KEY].get(k) is not None}
+        out[THREAD_KEY] = {k: o[THREAD_KEY][k] for k in OP_KEYS + ("loads", "branches") if o[THREAD_KEY].get(k) is not None}
     if ilp is not None:
         out["ilp"] = ilp
     if lilp is not None:
@@ -204,7 +207,7 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
         ops = ops_from_counters(k["ops"])   # measured by the instrumented build (docs/DESIGN.md "Operation counts")
         assumptions.append("alu: op counts measured by the emulator (counters.ops)")
     prior_used: dict[str, set] = {}          # term -> prior constants it used
-    lower_alu = False                        # the ALU term lacks an input (the load count)
+    lower_alu = False                        # the ALU term lacks an input (the load or branch count)
 
     threads = _num(k, "threads")
     if threads is None:
@@ -230,15 +233,12 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
     # ---- DRAM
     total_lines = 0.0
     line_wait_us = 0.0                       # time a thread waits for the lines it fetches one after the other, beyond the first of each buffer
-    in_place = False                         # a buffer the dispatch both reads and writes: the next dispatch reads what this one stored
     bufs = k.get("buffers")
     if isinstance(bufs, dict) and bufs:
         for idx, b in bufs.items():
             lr, lw = _num(b, "lines_read", f"buffers[{idx}]"), _num(b, "lines_written", f"buffers[{idx}]")
             if lr is None or lw is None:
                 raise ValueError(f"buffers[{idx}] needs lines_read and lines_written")
-            if (_num(b, "read", f"buffers[{idx}]") or 0) > 0 and (_num(b, "write", f"buffers[{idx}]") or 0) > 0:
-                in_place = True
             total_lines += lr + lw
             waits = max(0.0, lr / max(threads, 1) - 1.0)
             if waits:
@@ -261,6 +261,7 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
         if tmax is not None and not isinstance(tmax, dict):
             raise ValueError(f"ops.{THREAD_KEY} must be a dict of counts")
         vals = {key: _num(ops, key, "ops") for key in OP_KEYS}
+        bvals = _num(ops, "branches", "ops")
         if all(v is None for v in vals.values()):
             assumptions.append("alu: op counts contain none of fp32, fp16, int, transcendental")
         else:
@@ -278,35 +279,46 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
                     assumptions.append("alu: transcendental ops need the unmeasured c_trans; ALU term omitted")
                     eq = None
             if eq is not None:
-                rate = min(c["peak_rate_gops"], ilp * c["chain_rate_gops"])
-                tp = eq / (rate * 1e3)
-                # serial floor: the dependent steps one thread executes, one latency each; a grid too small to fill the GPU
-                # takes this long however little work it has. Independent chains (ilp) overlap their steps, and the loads
-                # of one iteration are independent too, so a thread waits once per ilp loads.
-                # The thread that takes longest decides, not the mean over the dispatched ones: threads that return at once
+                # what one thread cannot skip however empty the GPU is. A loop iteration costs at least t_iter (the loop's own
+                # control), else the data's dependent steps plus t_loop; ops off the dependent path (ilp) overlap the steps. The
+                # thread that takes longest decides, not the mean over the dispatched ones: threads that return immediately
                 # (a grid rounded up past the data) would lower the mean and with it the prediction.
+                mean = {key: (None if v is None else v / max(threads, 1)) for key, v in
+                        {**vals, "loads": _num(ops, "loads", "ops"), "branches": bvals}.items()}
                 if tmax is not None:
-                    tv = {key: _num(tmax, key, f"ops.{THREAD_KEY}") for key in OP_KEYS}
-                    steps = ((tv["fp32"] or 0) + (tv["fp16"] or 0) + (tv["int"] or 0)
-                             + c["c_trans"] * (tv["transcendental"] or 0)) / ilp
+                    tv = {key: _num(tmax, key, f"ops.{THREAD_KEY}") for key in mean}
+                    tv = {key: (mean[key] if v is None else v) for key, v in tv.items()}   # a class the busiest thread lacks: the mean
                     assumptions.append("alu: serial term from the busiest thread (ops.per_thread_max)")
                 else:
-                    steps = ((vals["fp32"] or 0) + (vals["fp16"] or 0) + (vals["int"] or 0)
-                             + c["c_trans"] * (vals["transcendental"] or 0)) / max(threads, 1) / ilp
-                # each thread also waits for every cache line it has to fetch: the unique lines of the dispatch over its threads
-                # a load that hits the L1 still takes its load-to-use time, and a thread waits for it once per `lilp` loads
-                loads = _num(ops, "loads", "ops")
-                thread_loads = _num(tmax, "loads", f"ops.{THREAD_KEY}") if tmax is not None else None
+                    tv = mean
+                steps = ((tv["fp32"] or 0) + (tv["fp16"] or 0) + (tv["int"] or 0)
+                         + c["c_trans"] * (tv["transcendental"] or 0)) / ilp
+                iters = tv.get("branches")
+                if iters is None:
+                    assumptions.append("alu: no branch count in ops; the loop iterations are omitted")
+                    lower_alu = True
+                    iters = 0.0
+                # a load that hits the L1 still takes its load-to-use time, and a thread waits for it once per `lilp` loads;
+                # each thread also waits for every cache line it has to fetch one after the other (line_wait_us)
                 lilp = ops.get("lilp", ilp)
-                if loads is None and thread_loads is None:
+                if tv.get("loads") is None:
                     assumptions.append("alu: no load count in ops; the wait for L1 loads is omitted")
                     lower_alu = True
-                load_waits = (thread_loads if thread_loads is not None else (loads or 0.0) / max(threads, 1)) / lilp
-                serial = ((steps * c["latency_ns"] * 1e-3 + load_waits * c["l1_ns"] * 1e-3 + line_wait_us)
-                          if prior_ok("alu", "latency_ns", "l1_ns", *(MISS_CONSTS if line_wait_us else ())) else 0.0)
-                bd["alu"] = max(tp, serial)
+                load_waits = (tv.get("loads") or 0.0) / lilp
+                if prior_ok("alu", "t_iter_ns", "t_step_ns", "t_loop_ns", "l1_ns", *(MISS_CONSTS if line_wait_us else ())):
+                    serial = (max(iters * c["t_iter_ns"], steps * c["t_step_ns"] + iters * c["t_loop_ns"]) * 1e-3
+                              + load_waits * c["l1_ns"] * 1e-3 + line_wait_us)
+                else:
+                    serial = 0.0
+                # a GPU full of threads: the arithmetic at the full-GPU rate, or the loop iterations at the rate the GPU
+                # retires them, whichever is slower
+                tp = max(eq / (c["peak_rate_gops"] * 1e3), (bvals or 0.0) / (c["branch_rate_gops"] * 1e3))
+                # once the GPU is full, the last threads to start still run a whole thread's time after the others are done
+                x = tp / serial if serial > 0 else 0.0
+                drain = c["drain_frac"] * serial * min(1.0, x) ** DRAIN_Q
+                bd["alu"] = max(tp, serial) + drain
 
-    # ---- threadgroup memory, barriers, collectives, atomics (placeholder constants until tgbar jobs are measured)
+    # ---- threadgroup memory, barriers, collectives, atomics (prior constants: no measured job isolates them)
     tg = k.get("tg_bytes")
     if isinstance(tg, dict) and "read" in tg and "write" in tg and prior_ok("tg_memory", "tg_bw_gbs"):
         bd["tg_memory"] = (_num(tg, "read", "tg_bytes") + _num(tg, "write", "tg_bytes")) / (c["tg_bw_gbs"] * 1e3)
@@ -336,22 +348,18 @@ def predict(counters: dict, ops: dict | None = None, constants: Constants | None
         body = 0.0
     lower = any(v is None for v in bd.values()) or launch is None or lower_alu
     body_all = body if launch is None else max(body, launch)
-    chain = c["chain_us"] if in_place and prior_ok("chain", "chain_us") else 0.0
-    total = dispatch + chain + body_all
+    total = dispatch + body_all
 
     contenders = dict(known)
-    if chain:
-        contenders["chain"] = chain
     if launch is not None:
         contenders["launch"] = launch
     top, top_v = max(contenders.items(), key=lambda kv: kv[1]) if contenders else ("dispatch", 0.0)
     binding = "dispatch" if dispatch >= top_v else top
 
-    known_c = {**known, "chain": chain}
-    prior_terms = sorted(t for t in prior_used if t in known_c and known_c[t] > 0.01 * total)
+    prior_terms = sorted(t for t in prior_used if t in known and known[t] > 0.01 * total)
     for t in prior_terms:
         assumptions.append(f"{t}: uses unmeasured placeholder constants {sorted(prior_used[t])}")
-    breakdown = {"dispatch": dispatch, "chain": chain, **bd, "launch": launch, "body": body_all if known or launch is not None else None}
+    breakdown = {"dispatch": dispatch, **bd, "launch": launch, "body": body_all if known or launch is not None else None}
     return Prediction(total, breakdown, binding, lower, assumptions, prior_terms)
 
 
@@ -366,20 +374,22 @@ def _cmd_show(args) -> int:
     return 0
 
 
-def predict_job(path, constants: Constants | None = None, use_priors: bool = True, measured: str | None = None):
-    """Run the job file with the line and op counters on and predict its GPU time.
+def predict_job(path, constants: Constants | None = None, use_priors: bool = True, measured: str | None = None,
+                ilp: float | None = None, lilp: float | None = None):
+    """Run the job file with the line and op counters on and predict its GPU time. `ilp` and `lilp`, when given, replace
+    the hand-set values of metalemu.timing_calib.HAND (the only source for a kernel that table does not list).
     -> (Prediction, report, info) where info holds the job name and, if known, the measured time."""
     from . import cli
     job, rep = cli.run_job(path, ops=True, checks="lines")
     k = dict(rep.counters)
     ops = None
-    ilp = lilp = None
-    try:                                   # the inputs the emulator cannot measure: independent chains and loads in flight per thread
-        from . import timing_calib
-        hand = timing_calib.analytic(job)[1]
-        ilp, lilp = hand.get("ilp"), hand.get("lilp")
-    except (ValueError, KeyError, ImportError, OSError):
-        ilp = lilp = None
+    if ilp is None:                        # the inputs the emulator cannot measure: ops per dependent step and loads in flight per thread
+        try:
+            from . import timing_calib
+            ilp, hand_lilp = timing_calib.hand_parallelism(job)
+            lilp = hand_lilp if lilp is None else lilp
+        except (ValueError, KeyError, ImportError, OSError):
+            ilp = None
     if isinstance(k.get("ops"), dict):
         ops = ops_from_counters(k["ops"], ilp, lilp)
     p = predict(k, ops, constants, use_priors=use_priors)
@@ -398,10 +408,12 @@ def _cmd_predict(args) -> int:
     consts = Constants.load(args.constants)
     info = {}
     if args.job:
-        p, rep, info = predict_job(args.job, consts, not args.no_priors, args.measured)
+        p, rep, info = predict_job(args.job, consts, not args.no_priors, args.measured, args.ilp, args.lilp)
     else:
         report = json.loads(Path(args.report).read_text())
         ops = json.loads(Path(args.ops).read_text()) if args.ops else None
+        if ops is None and (args.ilp or args.lilp) and isinstance(_counters(report).get("ops"), dict):
+            ops = ops_from_counters(_counters(report)["ops"], args.ilp, args.lilp)
         p = predict(report, ops, consts, use_priors=not args.no_priors)
     if args.json:
         json.dump({**p.to_dict(), **({"job": info} if info else {})}, sys.stdout, indent=1)
@@ -428,6 +440,8 @@ def main(argv=None) -> int:
     p.add_argument("--job", help="a metal-job/1 file: run it in the emulator (lines + ops) and predict")
     p.add_argument("--measured", help="with --job: a Mac results file (metal-calib or metal_run) to print the measured time from")
     p.add_argument("--ops")
+    p.add_argument("--ilp", type=float, help="ALU ops of one loop iteration over the dependent path of its data (default: metalemu.timing_calib.HAND for the job's kernel, else 1)")
+    p.add_argument("--lilp", type=float, help="loads of a thread in flight together (default: HAND, else ilp)")
     p.add_argument("--no-priors", action="store_true")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=_cmd_predict)

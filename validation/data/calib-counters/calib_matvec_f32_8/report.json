@@ -66,6 +66,7 @@
    "transcendental": 0,
    "loads": 302145536,
    "stores": 73728,
+   "branches": 33570816,
    "per_thread": {
     "fp32": 32768.0,
     "fp16": 0.0,
@@ -74,7 +75,19 @@
     "int": 77856.0,
     "transcendental": 0.0,
     "loads": 36883.0,
-    "stores": 9.0
+    "stores": 9.0,
+    "branches": 4098.0
+   },
+   "per_thread_max": {
+    "fp32": 32768,
+    "fp16": 0,
+    "fma": 32768,
+    "conv": 0,
+    "int": 77856,
+    "transcendental": 0,
+    "loads": 36883,
+    "stores": 9,
+    "branches": 4098
    }
   }
  }

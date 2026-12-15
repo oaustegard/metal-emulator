@@ -32,6 +32,8 @@ What is counted (IR level, before instruction selection; docs/DESIGN.md "Operati
                   names (expf, logf, sinf, powf, tanhf, erff, atan2f, ...)
   loads, stores   one per load / store instruction (a vector access is one); atomicrmw and cmpxchg
                   count one of each
+  branches        one per conditional branch (``br i1``) and ``switch`` executed: a loop's latch, an if.
+                  Unconditional branches are free. Not an ALU op: the timing model reads it as loop iterations
 
 A vector operation counts once per lane. Calls into libmslrt.so (the scheduler, the detectors) are
 declarations in the module and count nothing; inlined header code is part of the kernel and counts.
@@ -44,7 +46,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-CLASSES = ("fp32", "fp16", "fma", "conv", "int", "transcendental", "loads", "stores")
+CLASSES = ("fp32", "fp16", "fma", "conv", "int", "transcendental", "loads", "stores", "branches")
 COUNTER_SYMBOL = "__msl_ops_cnt"
 SIZE_SYMBOL = "__msl_ops_n"
 THREAD_SYMBOL = "__msl_ops_thr"            # the running thread's counts so far, one i64 per class
@@ -168,6 +170,9 @@ def classify(line: str, fused_mul: bool = False, fuse_add: bool = False, half: b
         if body.startswith(pre):
             body = body[len(pre):]
     op, _, rest = body.partition(" ")
+    if op == "br" and rest.lstrip().startswith("i1 ") or op == "switch":
+        add("branches")                   # a conditional branch: a loop's back edge or an if; no ALU op
+        return out
     if op in _FREE or not op:
         return out
     if op in ("load", "store"):
